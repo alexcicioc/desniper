@@ -1,4 +1,4 @@
-DE Sniper 0.9.0 - for WoW Forever (client 1.60.1)
+DE Sniper 0.9.1 - for WoW Forever (client 1.60.1)
 
 Finds auction house gear that is worth more disenchanted than it costs, and
 buys it one key press at a time, inside the margin you set.
@@ -154,20 +154,24 @@ ITEM TOOLTIPS (like Disenchantry's)
 
 STATISTICS
   Open with the Statistics button or /des stats. Today, 7 days, 30 days or
-  all. It shows:
-  * Bought: how many, what you paid, what the addon expected them to be worth.
-  * Bought and disenchanted: what you paid for those, and what the materials
-    they really gave are worth - at today's prices and at the prices of the
-    day - and the real profit next to what the addon expected.
-  * Materials against the averages: whether your disenchants gave more or
-    less than the tables the addon values items with. A few dozen
-    disenchants are mostly luck; over hundreds, a kind or a material that
-    stays far off means the table is wrong for WoW Forever.
-  * Waiting to be disenchanted: bought in the last 30 days, not done yet.
-  * By kind of item and by material: the same, broken down.
+  all. The summary at the top is a table; hover a line for what it counts.
+  Its columns: Items, Paid, Expected (what the addon expected them to be
+  worth when bought), Got (what the materials they gave are worth today),
+  vs avg, and Profit (got minus paid). Its lines:
+  * Bought: everything bought in the period.
+  * Bought and disenchanted: the ones of those you disenchanted, with the
+    real profit; the line under it is the same at the prices of the day.
+  * Waiting to disenchant: bought in the last 30 days, not done yet.
+  * Other disenchants: items not bought with DE Sniper.
   * Arcane Salvager: once 30 or more green disenchants are marked as done at
     a Salvager, it compares their dust and essence with the ones done without
-    it - your measured bonus, to put into the Salvager % box.
+    it - your measured bonus (in the Profit column), to put into the
+    Salvager % box.
+  vs avg says whether your disenchants gave more or less than the tables the
+  addon values items with. A few dozen disenchants are mostly luck; over
+  hundreds, a kind or a material that stays far off means the table is
+  wrong for WoW Forever. Under the summary: the same by kind of item and by
+  material.
   Worth is the lowest AH price after the 5% cut. Deposits and the undercut
   you may need to sell are not counted, and prices are as old as your last
   visit to the auction house (the bottom line says how old).

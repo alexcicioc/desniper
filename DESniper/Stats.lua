@@ -43,7 +43,7 @@ function St.Compute(period)
 		period = period,
 		bought = { n = 0, paid = 0, ev = 0 },
 		done = { n = 0, paid = 0, ev = 0, now = 0, at = 0, avg = 0 }, -- bought here, then disenchanted
-		other = { n = 0, now = 0 },                                    -- disenchants of items bought elsewhere
+		other = { n = 0, now = 0, at = 0, avg = 0 },                   -- disenchants of items bought elsewhere
 		stock = { n = 0, paid = 0, ev = 0 },                           -- bought, not disenchanted yet
 		all = { n = 0, at = 0, avg = 0 },                              -- every disenchant of a known item
 		kinds = {}, mats = {},
@@ -82,8 +82,8 @@ function St.Compute(period)
 				x.n, x.paid, x.ev = x.n + 1, x.paid + d.paid, x.ev + (d.ev or 0)
 				x.now, x.at, x.avg = x.now + now, x.at + at, x.avg + (avg or at)
 			else
-				r.other.n = r.other.n + 1
-				r.other.now = r.other.now + now
+				local x = r.other
+				x.n, x.now, x.at, x.avg = x.n + 1, x.now + now, x.at + at, x.avg + (avg or at)
 			end
 			if avg then
 				r.all.n, r.all.at, r.all.avg = r.all.n + 1, r.all.at + at, r.all.avg + avg
@@ -204,6 +204,65 @@ function St.Lines(r)
 	return lines
 end
 
+local GREY = "ff808080"
+
+local TIP = {
+	bought = "Everything bought with DE Sniper in this period: how many, what you paid, and what the addon expected it to be worth when you bought it.",
+	done = "Items bought with DE Sniper and disenchanted in this period. Expected: what the addon expected them to be worth when bought. Got: what their materials are worth at today's prices, after the AH cut. Profit: got minus paid. vs avg: their materials against an average disenchant of the same items (a few dozen disenchants are mostly luck).",
+	day = "The same disenchants with every material at its price on the day it was disenchanted, instead of today's.",
+	none = "Nothing bought with DE Sniper was disenchanted in this period. Disenchant what you bought to see the real profit.",
+	stock = "Bought with DE Sniper in the last 30 days, whatever the period, and not disenchanted yet: what you paid and what the addon expects them to be worth. Older purchases were most likely sold or kept.",
+	other = "Disenchants of items not bought with DE Sniper: what their materials are worth at today's prices, after the AH cut, and against an average disenchant of the same items.",
+}
+
+-- The summary as rows of the table at the top of the window. A row has a
+-- label and any of: n (items), paid, exp (expected), got, profit (copper,
+-- with pct), luck (percent against an average disenchant, coloured by the
+-- sign of luckV), note (text in the profit column, in noteColor); tip says
+-- what it counts.
+function St.Rows(r)
+	local rows = {}
+	local b, d, o, s = r.bought, r.done, r.other, r.stock
+	rows[#rows + 1] = { label = "Bought", n = b.n, paid = b.n > 0 and b.paid or nil, exp = b.n > 0 and b.ev or nil, tip = TIP.bought }
+	if d.n > 0 then
+		rows[#rows + 1] = {
+			label = "Bought and disenchanted", n = d.n, paid = d.paid, exp = d.ev, got = d.now,
+			profit = d.now - d.paid, pct = Pct(d.now - d.paid, d.paid),
+			luck = Pct(d.at - d.avg, d.avg), luckV = d.at - d.avg, tip = TIP.done,
+		}
+		rows[#rows + 1] = {
+			label = "at the day's prices", title = "At the day's prices", sub = true, got = d.at,
+			profit = d.at - d.paid, pct = Pct(d.at - d.paid, d.paid), tip = TIP.day,
+		}
+	else
+		rows[#rows + 1] = { label = "Bought and disenchanted", n = 0, note = "none yet", noteColor = GREY, tip = TIP.none }
+	end
+	rows[#rows + 1] = { label = "Waiting to disenchant", n = s.n, paid = s.n > 0 and s.paid or nil, exp = s.n > 0 and s.ev or nil, tip = TIP.stock }
+	if o.n > 0 then
+		rows[#rows + 1] = {
+			label = "Other disenchants", n = o.n, got = o.now,
+			luck = Pct(o.at - o.avg, o.avg), luckV = o.at - o.avg, tip = TIP.other,
+		}
+	end
+	local y, w = r.salv.yes, r.salv.no
+	if y.n > 0 then
+		local gy, gw = Pct(y.got - y.exp, y.exp), Pct(w.got - w.exp, w.exp)
+		local measured = (gy or 0) - (gw or 0)
+		local row = { label = "Arcane Salvager", labelColor = Kit.SALV_COLOR, n = y.n, luck = gy, luckV = y.got - y.exp }
+		if y.n >= 30 then
+			row.note, row.noteColor = string.format("about %+.0f%% bonus", measured), Kit.SALV_COLOR
+		else
+			row.note, row.noteColor = "too few to tell", GREY
+		end
+		row.tip = string.format("Green dust and essence from %d disenchants at the Salvager: %s of the average. From %d without it: %s. %s",
+			y.n, Signed(gy), w.n, w.n > 0 and Signed(gw) or "-",
+			(y.n >= 30) and string.format("The difference, about %+.0f%%, is the bonus you measured: the number for the Salvager %% box.", measured)
+				or "From 30 disenchants at the Salvager, the difference is the bonus you measured.")
+		rows[#rows + 1] = row
+	end
+	return rows
+end
+
 -- A short version for /des stats chat.
 function St.ChatSummary(period)
 	local r = St.Compute(period or ns.db.statsPeriod or "7d")
@@ -217,17 +276,26 @@ end
 -- Window
 ----------------------------------------------------------------------
 
-local WIDTH, HEIGHT = 640, 470
-local SUM_TOP, SUM_LINES = 58, 7
+local WIDTH, HEIGHT = 640, 480
+local SUM_TOP, SUM_ROWS = 58, 6
 local KIND_TOP, KIND_ROWS = 170, 8
 local MAT_TOP, MAT_ROWS = 318, 7
 local f, kindLines, matLines, sumLines = nil, {}, {}, {}
 local kindOffset, matOffset = 0, 0
 local cache
 
+local SUM_COLS = {
+	{ id = "label",  x = 10,  w = 156, justify = "LEFT",  title = "" },
+	{ id = "n",      x = 170, w = 44,  justify = "RIGHT", title = "Items" },
+	{ id = "paid",   x = 218, w = 76,  justify = "RIGHT", title = "Paid" },
+	{ id = "exp",    x = 298, w = 76,  justify = "RIGHT", title = "Expected" },
+	{ id = "got",    x = 378, w = 76,  justify = "RIGHT", title = "Got" },
+	{ id = "luck",   x = 458, w = 46,  justify = "RIGHT", title = "vs avg" },
+	{ id = "profit", x = 508, w = 122, justify = "RIGHT", title = "Profit" },
+}
 local KIND_COLS = {
-	{ id = "label", x = 10,  w = 160, justify = "LEFT",  title = "Kind of item" },
-	{ id = "n",     x = 174, w = 50,  justify = "RIGHT", title = "DE'd" },
+	{ id = "label", x = 10,  w = 150, justify = "LEFT",  title = "Kind of item" },
+	{ id = "n",     x = 164, w = 60,  justify = "RIGHT", title = "DE'd" },
 	{ id = "avg",   x = 228, w = 72,  justify = "RIGHT", title = "Average" },
 	{ id = "got",   x = 304, w = 72,  justify = "RIGHT", title = "Got" },
 	{ id = "luck",  x = 380, w = 50,  justify = "RIGHT", title = "vs avg" },
@@ -280,12 +348,16 @@ local function Build()
 	f.deButton = Kit.Button(f, "Disenchant", 90, WIDTH - 100, -30)
 	f.deButton:SetScript("OnClick", function() if ns.D then ns.D.Show() end end)
 
-	for i = 1, SUM_LINES do
-		local t = Kit.Text(f, "GameFontHighlightSmall")
-		t:SetPoint("TOPLEFT", 12, -(SUM_TOP + (i - 1) * 15))
-		t:SetPoint("RIGHT", f, "RIGHT", -12, 0)
-		sumLines[i] = t
+	local _
+	_, sumLines = Kit.Table(f, SUM_COLS, SUM_TOP, SUM_ROWS, 14, WIDTH - 12)
+	for i = 1, SUM_ROWS do
+		sumLines[i]:SetScript("OnEnter", function(self)
+			local row = self.sum
+			if row and row.tip then Kit.Tooltip(self, row.title or row.label, row.tip) end
+		end)
+		sumLines[i]:SetScript("OnLeave", Kit.HideTooltip)
 	end
+	St.sumLines = sumLines
 
 	Kit.Rule(f, KIND_TOP - 4)
 	local kh
@@ -316,8 +388,9 @@ local function Build()
 	mTip:SetScript("OnLeave", Kit.HideTooltip)
 
 	f.foot = Kit.Text(f, "GameFontDisableSmall")
-	f.foot:SetPoint("BOTTOMLEFT", 12, 10)
+	f.foot:SetPoint("BOTTOMLEFT", 12, 8)
 	f.foot:SetPoint("RIGHT", f, "RIGHT", -12, 0)
+	if f.foot.SetWordWrap then f.foot:SetWordWrap(true) end -- two lines rather than cut short
 	f:HookScript("OnShow", function() St.Update() end)
 end
 
@@ -330,8 +403,31 @@ function St.Update()
 		if b.period == period then b:Disable() else b:Enable() end
 	end
 
-	local lines = St.Lines(r)
-	for i = 1, SUM_LINES do sumLines[i]:SetText(lines[i] or "") end
+	local rows = St.Rows(r)
+	for i = 1, SUM_ROWS do
+		local l = sumLines[i]
+		local row = rows[i]
+		l.sum = row
+		if row then
+			local c = l.cells
+			c.label:SetText(row.sub and ("    " .. row.label) or row.label)
+			c.label:SetTextColor(Kit.RGB(row.labelColor or (row.sub and "ffb0b0b0") or "ffffffff"))
+			c.n:SetText(row.n and tostring(row.n) or "")
+			Kit.SetMoney(c.paid, row.paid)
+			Kit.SetMoney(c.exp, row.exp)
+			Kit.SetMoney(c.got, row.got)
+			c.luck:SetText(row.luck and Colored(row.luckV, Signed(row.luck)) or "")
+			if row.profit then
+				Kit.SetMoney(c.profit, row.profit, Kit.ProfitColor(row.profit), row.pct and ("  " .. Signed(row.pct)) or nil)
+			else
+				c.profit:SetTextColor(Kit.RGB(row.noteColor or "ffffffff"))
+				c.profit:SetText(row.note or "")
+			end
+			l:Show()
+		else
+			l:Hide()
+		end
+	end
 
 	local kl = r.kindList
 	kindOffset = min(kindOffset, max(#kl - KIND_ROWS, 0))
@@ -385,7 +481,7 @@ function St.Update()
 	for i = 1, #ml do if ml[i].got > 0 then ids[#ids + 1] = ml[i].id end end
 	local age = (#ids > 0) and ns.MatsAge(ids) or nil
 	local ageText = age and (", last priced " .. ((age > 3600) and "|cffff9020" or "") .. ns.Ago(age) .. " ago|r") or ""
-	f.foot:SetText(string.format("Worth = lowest AH price%s, less the %d%% cut; deposits and undercuts not counted. DE'd (n): n bought with DE Sniper.",
+	f.foot:SetText(string.format("Worth = lowest AH price%s, less the %d%% cut; deposits and undercuts not counted. DE'd (n): n bought with DE Sniper. Hover a line of the summary for what it counts.",
 		ageText, ns.db.cut))
 end
 
