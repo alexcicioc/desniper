@@ -1,0 +1,2223 @@
+-- Scenario tests for DE Sniper, run under Lua 5.1 against tests/mock.lua.
+-- Usage, from the repository root: python3 tests/run.py
+
+local ROOT = TEST_ROOT or "."
+local Mock = dofile(ROOT .. "/tests/mock.lua")
+local ADDON_DIR = ROOT .. "/DESniper"
+
+local passed, failed = 0, 0
+local current = "?"
+
+local function check(cond, what)
+	if cond then
+		passed = passed + 1
+	else
+		failed = failed + 1
+		io.write(string.format("  FAIL [%s] %s\n", current, what))
+	end
+end
+
+local function eq(got, want, what)
+	check(got == want, string.format("%s: got %s, want %s", what, tostring(got), tostring(want)))
+end
+
+local function scenario(name, fn)
+	current = name
+	local ok, err = xpcall(fn, debug.traceback)
+	if not ok then
+		failed = failed + 1
+		io.write(string.format("  ERROR [%s] %s\n", name, tostring(err)))
+	end
+end
+
+-- Material ids used below.
+local SOUL, G_ASTRAL, L_ASTRAL, L_GLIM, STRANGE, S_GLIM, S_GLOW = 11083, 11082, 10998, 11084, 10940, 10978, 11138
+
+local function world()
+	Mock.reset()
+	Mock.item(1001, { name = "Bandit Cloak", classID = 4, quality = 2, ilvl = 28, equipLoc = "INVTYPE_CLOAK" })
+	Mock.item(1002, { name = "Rusty Sword", classID = 2, quality = 2, ilvl = 22, equipLoc = "INVTYPE_WEAPON" })
+	Mock.item(1003, { name = "Knight's Breastplate", classID = 4, quality = 3, ilvl = 33, equipLoc = "INVTYPE_CHEST" })
+	Mock.item(1004, { name = "Green Shirt", classID = 4, quality = 2, ilvl = 28, equipLoc = "INVTYPE_BODY" })
+	Mock.item(1006, { name = "Pricey Bracers", classID = 4, quality = 2, ilvl = 28, equipLoc = "INVTYPE_WRIST" })
+	local c = Mock.AH.commodities
+	c[SOUL] = { { 400, 50 } }
+	c[G_ASTRAL] = { { 1500, 20 } }
+	c[L_ASTRAL] = { { 450, 30 } }
+	c[L_GLIM] = { { 4000, 12 } }
+	c[STRANGE] = { { 300, 100 } }
+	c[S_GLIM] = { { 2500, 15 } }
+	c[S_GLOW] = { { 6000, 11 } }
+end
+
+local function open(ns)
+	Mock.fire("AUCTION_HOUSE_SHOW")
+	Mock.advance(0.2)
+end
+
+local function start()
+	local ns = Mock.load(ADDON_DIR)
+	open(ns)
+	return ns
+end
+
+local function scan(ns, seconds)
+	check(ns.StartScan(), "scan starts")
+	Mock.advance(seconds or 40)
+	check(not ns.S.scanning, "scan finished")
+end
+
+local function press(ns)
+	ns.B.Press()
+	Mock.advance(1.5)
+end
+
+local function alive(ns)
+	local n = 0
+	for _, r in ipairs(ns.S.rows) do if r.alive then n = n + 1 end end
+	return n
+end
+
+----------------------------------------------------------------------
+
+scenario("money", function()
+	world()
+	local ns = Mock.load(ADDON_DIR)
+	eq(ns.ParseMoney("1g 20s"), 12000, "1g 20s")
+	eq(ns.ParseMoney("45s"), 4500, "45s")
+	eq(ns.ParseMoney("150"), 150, "bare number is copper")
+	eq(ns.ParseMoney("1g2s3c"), 10203, "1g2s3c")
+	eq(ns.ParseMoney("abc"), nil, "garbage")
+	eq(ns.ParseMoney("5x"), nil, "bad unit")
+	check(ns.Money(12345):find("1"), "money formats")
+	check(ns.Money(-50):sub(1, 1) == "-", "negative money")
+end)
+
+scenario("valuation", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	scan(ns)
+	eq(ns.RawMatPrice(STRANGE), 300, "strange dust")
+	eq(ns.RawMatPrice(SOUL), 400, "soul dust")
+	eq(ns.MatPrice(L_ASTRAL), 500, "lesser astral worth a third of a greater")
+	eq(ns.MatPrice(G_ASTRAL), 1500, "greater astral")
+	local net, gross = ns.Value(2, "armor", 28)
+	eq(gross, 1100, "green armor ilvl 28 gross")
+	eq(net, 1045, "green armor ilvl 28 net of 5% cut")
+	eq(ns.MaxPrice(net), 836, "max price is 80% of net")
+	local wnet, wgross = ns.Value(2, "weapon", 22)
+	eq(wgross, 1037, "green weapon ilvl 22 gross")
+	eq(wnet, 985, "green weapon ilvl 22 net")
+	eq((ns.Value(3, "armor", 33)), 5700, "blue ilvl 33 net")
+	eq(ns.Value(4, "armor", 20), nil, "no table for low epics")
+	eq(ns.Bracket(2, "armor", 61).lo, 61, "top bracket")
+end)
+
+scenario("full flow", function()
+	world()
+	local ns = start()
+	Mock.AH.noAnswer[16204] = true -- one material search that never answers
+	Mock.auction(1001, 500)
+	Mock.auction(1001, 520)
+	Mock.auction(1001, 900)   -- above the 836 limit
+	Mock.auction(1002, 700)
+	Mock.auction(1003, 3000)
+	Mock.auction(1004, 10)    -- a shirt: cannot be disenchanted
+	Mock.auction(1006, 2000)  -- above its limit: never listed
+	scan(ns)
+	eq(#ns.S.rows, 3, "three candidates")
+	eq(ns.B.state, "ARMED", "armed after scan")
+	eq(ns.B.row.id, 1003, "best profit first")
+	eq(Mock.calls("bid"), 0, "nothing bought without a press")
+
+	press(ns)
+	eq(Mock.calls("bid"), 1, "one press, one purchase")
+	eq(ns.B.state, "ARMED", "armed on the next item")
+	eq(ns.B.row.id, 1001, "then the cloak")
+	eq(ns.B.listing.price, 500, "cheapest cloak first")
+	press(ns)
+	eq(ns.B.listing.price, 520, "second cloak")
+	press(ns)
+	eq(ns.B.row.id, 1002, "the 900 cloak is skipped as over the limit")
+	press(ns)
+	eq(ns.B.state, "DONE", "queue finished")
+	eq(Mock.calls("bid"), 4, "four purchases")
+	eq(ns.S.session.spent, 4720, "spent")
+	eq(Mock.AH.money, 100 * 10000 - 4720, "gold really left the purse")
+	eq(#ns.db.log, 4, "log")
+	eq(Mock.AH.violations, 0, "never queried while throttled")
+	-- pressing during a pending purchase must not double-buy
+	for _, a in ipairs(Mock.AH.auctions) do check(a.buyout >= 900 or a.itemID == 1004, "only over-limit and non-DE auctions remain") end
+end)
+
+scenario("one press never buys twice", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	Mock.auction(1001, 505)
+	scan(ns)
+	ns.B.Press() ns.B.Press() ns.B.Press() -- hammering the key before the server answers
+	Mock.advance(1.5)
+	eq(Mock.calls("bid"), 1, "extra presses while buying are ignored")
+end)
+
+scenario("price ceiling", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 837) -- one copper over the limit
+	scan(ns)
+	eq(alive(ns), 0, "not a candidate")
+	eq(#ns.S.rows, 1, "listed greyed as a near miss")
+	eq(ns.S.rows[1].status, "over", "marked over the limit")
+	eq(ns.B.state, "DONE", "nothing armed")
+	check(ns.StatusText():find("below your margin", 1, true), "status explains the greyed rows")
+	press(ns) press(ns)
+	eq(Mock.calls("bid"), 0, "never bought")
+	-- clicking a near miss checks it live; the buy key alone still cannot buy it
+	ns.B.Select(ns.S.rows[1])
+	Mock.advance(2)
+	eq(ns.B.state, "OVER", "stops and explains instead of doing nothing")
+	check(ns.StatusText():find("Not bought", 1, true) and ns.StatusText():find("margin", 1, true), "status says why")
+	local code, why = ns.WhyNot(ns.B.row, ns.B.listing.price)
+	eq(code, "margin", "reason: margin")
+	ns.db.minMargin, ns.db.minProfit = 0, 5000
+	ns.Reprice(ns.B.row)
+	eq((ns.WhyNot(ns.B.row, 837)), "profit", "reason: profit too small")
+	ns.db.minProfit, ns.db.maxItemPrice = 100, 300
+	ns.Reprice(ns.B.row)
+	eq((ns.WhyNot(ns.B.row, 837)), "cap", "reason: price cap")
+	eq((ns.WhyNot(ns.B.row, 5000)), "loss", "reason: no profit")
+	eq(ns.WhyNot(ns.B.row, 200), nil, "a passing price has no reason")
+	ns.db.minMargin, ns.db.maxItemPrice = 25, 0
+	ns.Reprice(ns.B.row)
+	press(ns)
+	eq(Mock.calls("bid"), 0, "not bought by the buy key")
+	check(ns.NoticeText() ~= nil, "and the press says why nothing happened")
+	-- near misses can be switched off
+	ns.B.Skip()
+	ns.Slash("near off")
+	Mock.advance(11)
+	scan(ns)
+	eq(#ns.S.rows, 0, "with near off it is not listed at all")
+end)
+
+scenario("enchanter-made wands are never candidates", function()
+	world()
+	local ns = start()
+	Mock.item(249234, { name = "Dreambough Wand", classID = 2, quality = 2, ilvl = 48, equipLoc = "INVTYPE_RANGEDRIGHT" })
+	Mock.item(11288, { name = "Greater Magic Wand", classID = 2, quality = 2, ilvl = 23, equipLoc = "INVTYPE_RANGEDRIGHT" })
+	Mock.AH.commodities[11175] = { { 19200, 40 } } -- greater nether essence, as in the report
+	Mock.AH.commodities[11176] = { { 1735, 40 } }
+	Mock.AH.commodities[11178] = { { 17900, 40 } }
+	for _ = 1, 25 do Mock.auction(249234, 17000) end
+	Mock.auction(11288, 5)
+	scan(ns)
+	check((ns.Value(2, "weapon", 48)) > 17000, "the wand would look profitable by the tables")
+	eq(#ns.S.rows, 0, "but it is not listed")
+	press(ns)
+	eq(Mock.calls("bid"), 0, "and not bought")
+end)
+
+scenario("many copies under the limit asks first", function()
+	world()
+	local ns = start()
+	ns.db.confirm = "always"
+	for _ = 1, 6 do Mock.auction(1001, 500) end
+	scan(ns)
+	eq(ns.B.state, "CHECK", "stopped to ask")
+	check(ns.StatusText():find("check this item"), "status explains")
+	press(ns) press(ns)
+	eq(Mock.calls("bid"), 0, "the buy key does nothing")
+	ns.B.Accept()
+	eq(ns.B.state, "ARMED", "accept arms it")
+	eq(ns.db.trusted[1001], true, "item trusted from now on")
+	press(ns) press(ns)
+	eq(Mock.calls("bid"), 2, "buys normally afterwards")
+	Mock.advance(11)
+	scan(ns)
+	eq(ns.B.state, "ARMED", "not asked again after a rescan")
+	ns.Slash("untrust 1001")
+	Mock.auction(1001, 500) Mock.auction(1001, 500) -- back to six copies
+	Mock.fire("AUCTION_HOUSE_CLOSED") -- come back later
+	open(ns)
+	scan(ns)
+	eq(ns.B.state, "CHECK", "asked again once untrusted")
+	ns.B.Skip()
+	eq(ns.B.state, "DONE", "skip moves on")
+	ns.Slash("bulk 0")
+	ns.Slash("forget")
+	scan(ns)
+	eq(ns.B.state, "ARMED", "bulk check off")
+end)
+
+scenario("jump stop", function()
+	world()
+	local ns = start()
+	ns.db.confirm = "always"
+	Mock.auction(1001, 500)
+	Mock.auction(1001, 510)
+	Mock.auction(1001, 700) -- still under the 836 limit, but +37% on the last price paid
+	scan(ns)
+	press(ns) press(ns)
+	eq(Mock.calls("bid"), 2, "two cheap ones bought")
+	eq(ns.B.state, "JUMP", "stopped on the jump")
+	press(ns) press(ns) press(ns)
+	eq(Mock.calls("bid"), 2, "the buy key does nothing while stopped")
+	check(ns.StatusText():find("STOPPED"), "status explains the stop")
+	ns.B.Accept()
+	eq(ns.B.state, "ARMED", "accept arms it")
+	press(ns)
+	eq(Mock.calls("bid"), 3, "bought after accepting")
+end)
+
+scenario("jump skip mode", function()
+	world()
+	local ns = start()
+	ns.db.confirm = "always"
+	ns.db.jumpAction = "skip"
+	Mock.auction(1001, 500)
+	Mock.auction(1001, 700)
+	Mock.auction(1002, 600)
+	scan(ns)
+	press(ns) press(ns)
+	eq(Mock.calls("bid"), 2, "cloak at 500 and sword at 600, not the 700 cloak")
+	eq(ns.S.byKey["1001:0:0"].status, "jump", "row marked as jump")
+	eq(ns.B.state, "DONE", "moved on by itself")
+	-- the buy key rescans when the queue is empty; the 700 cloak must stay skipped
+	Mock.advance(12)
+	ns.B.Press()
+	Mock.advance(40)
+	check(not ns.S.scanning, "rescan finished")
+	eq(#ns.S.rows, 0, "the 700 cloak stays off the list: a jump over the price paid")
+	eq(ns.B.state, "DONE", "nothing armed")
+	press(ns)
+	eq(Mock.calls("bid"), 2, "and not bought on later presses")
+end)
+
+scenario("a rescan cannot undo a jump stop", function()
+	world()
+	local ns = start()
+	ns.db.confirm = "always"
+	Mock.auction(1001, 500)
+	Mock.auction(1001, 700)
+	scan(ns)
+	press(ns)
+	eq(ns.B.state, "JUMP", "stopped at 700 after paying 500")
+	scan(ns) -- the user rescans instead of deciding
+	eq(ns.B.state, "JUMP", "still stopped: 700 is measured against the 500 that was paid")
+	press(ns)
+	eq(Mock.calls("bid"), 1, "nothing more bought")
+	ns.B.Skip()
+	eq(#ns.S.rows, 0, "a skipped row leaves the list")
+	scan(ns)
+	eq(#ns.S.rows, 0, "and the skip is remembered across a rescan")
+	eq(ns.B.state, "DONE", "nothing armed")
+	ns.Slash("forget")
+	eq(next(ns.S.memory), nil, "memory cleared")
+	scan(ns)
+	eq(ns.B.state, "ARMED", "after forgetting, 700 is simply the listed price")
+	press(ns)
+	eq(Mock.calls("bid"), 2, "and can be bought")
+end)
+
+scenario("jump off", function()
+	world()
+	local ns = start()
+	ns.db.jumpPct = 0
+	Mock.auction(1001, 500)
+	Mock.auction(1001, 800)
+	scan(ns)
+	press(ns) press(ns)
+	eq(Mock.calls("bid"), 2, "with jump off only the ceiling applies")
+end)
+
+scenario("sold before the press", function()
+	world()
+	local ns = start()
+	local first = Mock.auction(1001, 500)
+	Mock.auction(1001, 520)
+	scan(ns)
+	eq(ns.B.listing.id, first, "armed on the 500 listing")
+	Mock.removeAuction(first) -- someone else buys it
+	press(ns)
+	eq(ns.S.session.count, 0, "nothing counted as bought")
+	eq(ns.B.state, "ARMED", "re-read and armed again")
+	eq(ns.B.listing.price, 520, "now on the live cheapest")
+	eq(ns.B.row.missed, 1, "miss recorded")
+	press(ns)
+	eq(ns.S.session.count, 1, "second press buys the real listing")
+	eq(ns.S.session.spent, 520, "paid the price that was shown")
+end)
+
+scenario("stale browse price", function()
+	world()
+	local ns = start()
+	ns.db.confirm = "always"
+	Mock.auction(1001, 800)
+	Mock.AH.browseOverride["1001:0:0"] = 300 -- the browse list still shows a listing that is gone
+	Mock.auction(1002, 900)
+	Mock.AH.browseOverride["1002:0:0"] = 200
+	scan(ns)
+	eq(#ns.S.rows, 2, "both listed from the stale prices")
+	-- the sword's live price (900) is over its 788 limit; the cloak's (800) is
+	-- under its limit but far above the 300 that was shown
+	Mock.advance(3)
+	eq(ns.S.byKey["1002:0:0"].status, "over", "sword dropped: live price over the limit")
+	eq(ns.B.state, "JUMP", "cloak stops for confirmation")
+	eq(ns.B.row.shownPrice, 800, "list now shows the live price")
+	press(ns)
+	eq(Mock.calls("bid"), 0, "nothing bought at a price that was never shown")
+end)
+
+scenario("material spike", function()
+	world()
+	local ns = start()
+	ns.sdb.mats[SOUL] = { price = 400, hist = { 400, 410, 390 }, histAt = time() }
+	Mock.AH.commodities[SOUL] = { { 2000, 50 } } -- someone resets the market
+	Mock.auction(1001, 900)
+	scan(ns)
+	local used, cur, med = ns.RawMatPrice(SOUL)
+	eq(cur, 2000, "today's price read")
+	eq(med, 400, "median of history")
+	eq(used, 400, "the lower one is used")
+	eq(alive(ns), 0, "the 900 cloak is not a deal on real prices")
+	ns.db.conservative = false
+	eq(ns.RawMatPrice(SOUL), 2000, "switch off and today's price is used")
+end)
+
+scenario("reserve and money", function()
+	world()
+	local ns = start()
+	Mock.AH.money = 1000
+	ns.db.reserve = 600
+	Mock.auction(1001, 500)
+	scan(ns)
+	press(ns)
+	eq(ns.B.state, "NOMONEY", "stops at the reserve")
+	eq(Mock.calls("bid"), 0, "no purchase")
+	ns.db.reserve = 0
+	press(ns) -- re-arms
+	press(ns)
+	eq(Mock.calls("bid"), 1, "buys once the reserve allows")
+end)
+
+scenario("busy error", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	scan(ns)
+	Mock.AH.busyOnce = true
+	press(ns)
+	eq(ns.B.state, "ARMED", "busy: same listing stays armed")
+	eq(ns.S.session.count, 0, "not counted")
+	press(ns)
+	eq(ns.S.session.count, 1, "second try buys")
+end)
+
+scenario("bid-only and own auctions", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 300, { bidOnly = true })
+	Mock.auction(1001, 400, { mine = true })
+	Mock.auction(1001, 500)
+	ns.db.jumpPct = 0
+	scan(ns)
+	eq(ns.B.state, "ARMED", "armed")
+	eq(ns.B.listing.price, 500, "skips the bid-only and own listings")
+end)
+
+scenario("uncached item", function()
+	world()
+	local ns = start()
+	Mock.item(1005, { name = "Mystery Helm", classID = 4, quality = 2, ilvl = 28, equipLoc = "INVTYPE_HEAD", cached = false })
+	Mock.auction(1005, 450)
+	scan(ns)
+	eq(#ns.S.rows, 1, "added once item data arrived")
+	eq(ns.S.rows[1].ilvl, 28, "item level from item data")
+	eq(ns.B.state, "ARMED", "and armed")
+end)
+
+scenario("item level from the item key", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 450, { level = 28, suffix = 77 })
+	Mock.auction(1001, 460, { level = 28, suffix = 78 })
+	scan(ns)
+	eq(#ns.S.rows, 2, "each suffix is its own row")
+	press(ns) press(ns)
+	eq(Mock.calls("bid"), 2, "both bought")
+end)
+
+scenario("search that never answers", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	Mock.auction(1002, 700)
+	scan(ns)
+	-- now make the cloak's search silent and force a re-read
+	Mock.AH.noAnswer[1001] = true
+	ns.B.Select(ns.S.byKey["1001:0:0"])
+	ns.S.byKey["1001:0:0"].listings = nil
+	ns.B.Target(ns.S.byKey["1001:0:0"])
+	Mock.advance(20)
+	eq(ns.S.byKey["1001:0:0"], nil, "gives up on the silent item and drops it")
+	eq(ns.B.row.id, 1002, "and moves to the next")
+	eq(ns.B.state, "ARMED", "armed on the sword")
+end)
+
+scenario("paging stops early", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	for i = 1, 9 do
+		Mock.item(2000 + i, { name = "Expensive " .. i, classID = 4, quality = 2, ilvl = 28 })
+		Mock.auction(2000 + i, 50000 + i)
+	end
+	scan(ns)
+	eq(#ns.S.rows, 1, "one candidate")
+	eq(Mock.calls("more"), 0, "stopped on the first page: it already reached past the limit")
+end)
+
+scenario("auction house closes mid-scan", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	ns.StartScan()
+	Mock.advance(1)
+	Mock.fire("AUCTION_HOUSE_CLOSED")
+	Mock.advance(5)
+	check(not ns.S.scanning, "scan abandoned")
+	ns.B.Press()
+	eq(Mock.calls("bid"), 0, "no purchase while closed")
+	local before = #Mock.AH.log
+	Mock.advance(5)
+	eq(#Mock.AH.log, before, "no queries while closed")
+	open(ns)
+	ns.B.Press() -- the buy key starts a scan when idle
+	Mock.advance(40)
+	eq(ns.B.state, "ARMED", "scans and arms after reopening")
+	eq(Mock.AH.violations, 0, "throttle respected")
+end)
+
+scenario("slash commands", function()
+	world()
+	local ns = start()
+	ns.Slash("margin 10")         eq(ns.db.minMargin, 10, "margin")
+	ns.Slash("margin 5000")       eq(ns.db.minMargin, 10, "margin out of range ignored")
+	ns.Slash("max 80")            eq(ns.db.minMargin, 25, "old 'max 80' means a 25% margin")
+	ns.Slash("auto 20")           eq(ns.db.auto, true, "auto on") eq(ns.db.autoSecs, 20, "auto seconds")
+	ns.Slash("auto 3")            eq(ns.db.autoSecs, 10, "auto seconds floor")
+	ns.Slash("auto off")          eq(ns.db.auto, false, "auto off")
+	ns.Slash("full 300")          eq(ns.db.fullSecs, 300, "full scan interval")
+	ns.Slash("sound off")         eq(ns.db.sound, false, "sound")
+	ns.Slash("hot") ns.Slash("hot clear")
+	ns.Slash("minprofit 2s")      eq(ns.db.minProfit, 200, "minprofit")
+	ns.Slash("cap 1g")            eq(ns.db.maxItemPrice, 10000, "cap")
+	ns.Slash("jump 0")            eq(ns.db.jumpPct, 0, "jump")
+	ns.Slash("jumpmode skip")     eq(ns.db.jumpAction, "skip", "jumpmode")
+	ns.Slash("reserve 5g")        eq(ns.db.reserve, 50000, "reserve")
+	ns.Slash("quality blue off")  eq(ns.db.qualities[3], false, "quality")
+	ns.Slash("conservative off")  eq(ns.db.conservative, false, "conservative")
+	ns.Slash("sort roi")          eq(ns.db.sort, "pct", "sort by margin")
+	ns.Slash("sort profit")       eq(ns.db.sort, "profit", "sort by profit")
+	ns.Slash("price 11083 5s")    eq(ns.sdb.mats[11083].manual, 500, "manual price")
+	eq(ns.RawMatPrice(11083), 500, "manual price wins")
+	ns.Slash("price 11083 clear") eq(ns.sdb.mats[11083].manual, nil, "manual price cleared")
+	ns.Slash("ignore |cff1eff00|Hitem:1001::::|h[Bandit Cloak]|h|r")
+	eq(ns.db.ignore[1001], true, "ignore by link")
+	ns.Slash("unignore 1001")     eq(ns.db.ignore[1001], nil, "unignore")
+	ns.Slash("key f")             eq(ns.db.key, "F", "key")
+	ns.Slash("mats") ns.Slash("stats") ns.Slash("settings") ns.Slash("help") ns.Slash("nonsense")
+	ns.Slash("key none")          eq(ns.db.key, nil, "key removed")
+	ns.Slash("debug")             eq(ns.db.debug, true, "debug on")
+	Mock.auction(1001, 500)
+	ns.db.qualities[3] = true
+	scan(ns) press(ns)
+	check(#ns.db.debugLog > 10, "trace recorded")
+	ns.Slash("debug dump")
+	ns.Slash("debug")             eq(ns.db.debug, false, "debug off")
+end)
+
+scenario("changing a limit re-checks the armed listing", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 800)
+	scan(ns)
+	eq(ns.B.state, "ARMED", "armed at 800 under the default 836 limit")
+	ns.Slash("max 70") -- limit drops to 731
+	eq(ns.B.state, "DONE", "disarmed at once")
+	press(ns)
+	eq(Mock.calls("bid"), 0, "not bought")
+end)
+
+scenario("window and buy button", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	Mock.auction(1001, 505)
+	Mock.auction(1003, 3000)
+	Mock.advance(0.3)
+	check(DESniperFrame and DESniperFrame:IsShown(), "window opens with the auction house")
+	ns.Slash("key f")
+	eq(Mock.bindings["F"], "DESniperBuyButton", "buy key bound while open")
+	scan(ns)
+	ns.UI.Update()
+	-- a key press reaches the button as a down click and an up click
+	DESniperBuyButton:Click("LeftButton", true)
+	DESniperBuyButton:Click("LeftButton", false)
+	Mock.advance(1.5)
+	eq(Mock.calls("bid"), 1, "down + up is one purchase")
+	-- a client that only reports the release
+	DESniperBuyButton:Click("LeftButton", false)
+	Mock.advance(1.5)
+	eq(Mock.calls("bid"), 2, "release-only click also buys once")
+	ns.UI.Update()
+	-- hammering the button while a purchase is pending
+	for _ = 1, 5 do
+		DESniperBuyButton:Click("LeftButton", true)
+		DESniperBuyButton:Click("LeftButton", false)
+	end
+	Mock.advance(1.5)
+	eq(Mock.calls("bid"), 3, "five rapid presses, one purchase")
+	Mock.fire("AUCTION_HOUSE_CLOSED")
+	check(not DESniperFrame:IsShown(), "window closes with the auction house")
+	eq(Mock.bindings["F"], nil, "buy key released")
+end)
+
+scenario("status text in every state", function()
+	world()
+	local ns = start()
+	check(type(ns.StatusText()) == "string", "idle")
+	Mock.auction(1001, 500)
+	ns.StartScan()
+	Mock.advance(0.5)
+	check(ns.StatusText():find("materials"), "pricing materials")
+	Mock.advance(40)
+	check(ns.StatusText():find("READY"), "ready")
+	check(#ns.Breakdown(ns.B.row) >= 4, "breakdown lines")
+	local sawConversion = false
+	local sword = { quality = 2, kind = "weapon", ilvl = 22 }
+	ns.Reprice(sword)
+	for _, line in ipairs(ns.Breakdown(sword)) do
+		if line[2]:find("1/3 greater", 1, true) then sawConversion = true end
+	end
+	check(sawConversion, "breakdown says when an essence is valued through its other form")
+	check(type(ns.LimitsText()) == "string" and type(ns.SessionText()) == "string", "footer texts")
+	press(ns)
+	check(ns.StatusText():find("finished") or ns.StatusText():find("Nothing"), "done")
+end)
+
+scenario("every widget script runs", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	Mock.auction(1001, 700)
+	Mock.auction(1002, 600)
+	Mock.auction(1003, 3000)
+	Mock.advance(0.3)
+	scan(ns)
+	ns.UI.Update()
+	local rowsSeen = 0
+	local snapshot = {}
+	for i, w in ipairs(Mock.widgets()) do snapshot[i] = w end
+	for _, w in ipairs(snapshot) do
+		local sc = w._scripts
+		if w.row and sc.OnEnter then
+			rowsSeen = rowsSeen + 1
+			sc.OnEnter(w)
+			sc.OnLeave(w)
+		end
+	end
+	check(rowsSeen == 3, "three rows drawn, got " .. rowsSeen)
+	-- header buttons and window scripts
+	for _, w in ipairs(snapshot) do
+		local sc = w._scripts
+		if not w.row and w ~= DESniperBuyButton then
+			if sc.OnEnter then sc.OnEnter(w) end
+			if sc.OnLeave then sc.OnLeave(w) end
+		end
+		if sc.OnMouseWheel then sc.OnMouseWheel(w, 1) sc.OnMouseWheel(w, -1) end
+		if sc.OnDragStart then sc.OnDragStart(w) sc.OnDragStop(w) end
+	end
+	check(ns.db.pos ~= nil, "window position saved after a drag")
+	-- left-click a row to target it, right-click to ignore it
+	local sword
+	for _, w in ipairs(snapshot) do
+		if w.row and w.row.id == 1002 then sword = w end
+	end
+	sword._scripts.OnClick(sword, "LeftButton")
+	Mock.advance(2)
+	eq(ns.B.row.id, 1002, "left-click targets the row")
+	sword._scripts.OnClick(sword, "RightButton")
+	eq(ns.db.ignore[1002], true, "right-click ignores the item")
+	check(ns.B.row == nil or ns.B.row.id ~= 1002, "and moves off it")
+	Mock.advance(2)
+	ns.UI.Update()
+	ns.UI.Toggle() ns.UI.Toggle()
+	scan(ns)
+	eq(ns.S.byKey["1002:0:0"], nil, "ignored item is not listed again")
+end)
+
+scenario("settings from 0.1 are carried over", function()
+	world()
+	DESniperDB = { maxPricePct = 90, minProfit = 50 }
+	local ns = Mock.load(ADDON_DIR)
+	eq(ns.db.minMargin, 11, "90% of value becomes an 11% margin")
+	eq(ns.db.maxPricePct, nil, "old setting removed")
+	eq(ns.db.minProfit, 50, "other settings kept")
+	eq(ns.db.auto, false, "auto refresh is off until asked for")
+end)
+
+scenario("lowering the margin takes effect at once", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 900) -- value 1045: 16% margin, below the default 25%
+	scan(ns)
+	eq(ns.B.state, "DONE", "nothing to buy at 25%")
+	eq(ns.S.rows[1].near, true, "listed greyed")
+	-- type 10 into the Min margin box
+	DESniperFrame.margin:SetText("10")
+	DESniperFrame.margin:GetScript("OnEditFocusLost")(DESniperFrame.margin)
+	eq(ns.db.minMargin, 10, "box sets the margin")
+	Mock.advance(2)
+	eq(ns.B.state, "ARMED", "the greyed row became buyable without a rescan")
+	eq(ns.S.rows[1].alive, true, "row is a candidate now")
+	press(ns)
+	eq(Mock.calls("bid"), 1, "and is bought")
+	eq(#ns.S.rows, 0, "a bought row leaves the list")
+	-- min profit box
+	DESniperFrame.minProfit:SetText("2s 50c")
+	DESniperFrame.minProfit:GetScript("OnEditFocusLost")(DESniperFrame.minProfit)
+	eq(ns.db.minProfit, 250, "min profit box")
+	DESniperFrame.minProfit:SetText("rubbish")
+	DESniperFrame.minProfit:GetScript("OnEditFocusLost")(DESniperFrame.minProfit)
+	eq(ns.db.minProfit, 250, "nonsense is ignored")
+	eq(DESniperFrame.minProfit:GetText(), "2s 50c", "and the box shows the real value again")
+	-- escape leaves the setting alone
+	DESniperFrame.margin:SetText("77")
+	DESniperFrame.margin:GetScript("OnEscapePressed")(DESniperFrame.margin)
+	DESniperFrame.margin:GetScript("OnEditFocusLost")(DESniperFrame.margin)
+	eq(ns.db.minMargin, 10, "escape cancels the edit")
+	-- raising it again greys rows out
+	ns.db.minProfit = 100
+	Mock.auction(1001, 900)
+	Mock.advance(6)
+	scan(ns)
+	eq(ns.B.state, "ARMED", "armed at 10%")
+	ns.Slash("margin 25")
+	eq(ns.B.state, "DONE", "disarmed at 25%")
+	eq(ns.S.rows[1].near, true, "and greyed again")
+end)
+
+scenario("a picked row below the margin can be bought with Accept", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 900)
+	Mock.auction(1001, 950)
+	scan(ns)
+	ns.B.Select(ns.S.rows[1])
+	Mock.advance(2)
+	eq(ns.B.state, "OVER", "stops on the picked row")
+	press(ns) press(ns)
+	eq(Mock.calls("bid"), 0, "the key alone does not buy it")
+	ns.B.Accept()
+	eq(ns.B.state, "ARMED", "accept arms this one listing")
+	press(ns)
+	eq(Mock.calls("bid"), 1, "bought")
+	eq(ns.S.session.spent, 900, "at the price shown")
+	eq(ns.B.state, "DONE", "after the purchase the list decides again: nothing passes")
+	press(ns)
+	eq(Mock.calls("bid"), 1, "no second purchase without another accept")
+	eq(ns.S.rows[1] and ns.S.rows[1].shownPrice, 950, "the row shows its next listing")
+	ns.B.Select(ns.S.rows[1])
+	Mock.advance(2)
+	eq(ns.B.state, "OVER", "picking it again asks again")
+	ns.B.Skip()
+	eq(ns.B.state, "DONE", "skip moves on")
+	eq(#ns.S.rows, 1, "the row stays listed as a near miss")
+	eq(next(ns.S.memory) ~= nil and ns.S.memory["1001:0:0"].skipAt or nil, nil, "skipping an exception is not remembered as a skip")
+end)
+
+scenario("a press always says something", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 900)
+	ns.StartScan()
+	for _ = 1, 200 do
+		if not ns.S.scanning then break end
+		Mock.advance(0.25)
+	end
+	eq(ns.B.state, "DONE", "nothing armed")
+	ns.B.Press()
+	check(ns.NoticeText() and ns.NoticeText():find("Nothing to buy", 1, true), "right after a scan: says nothing to buy")
+	Mock.advance(6)
+	check(ns.NoticeText() == nil, "notice fades")
+	ns.B.Press()
+	check(ns.S.scanning, "later: the key rescans")
+	ns.B.Press()
+	check(ns.NoticeText() and ns.NoticeText():find("scan is still running", 1, true), "during a scan: says so")
+	Mock.advance(40)
+	Mock.auction(1002, 600)
+	Mock.advance(6)
+	ns.StartScan()
+	Mock.advance(40)
+	-- searching
+	for _, r in ipairs(ns.S.rows) do r.listings = nil end
+	ns.B.Reset() ns.B.Advance()
+	eq(ns.B.state, "SEARCHING", "checking live listings")
+	ns.B.Press()
+	check(ns.NoticeText() and ns.NoticeText():find("live listings", 1, true), "while checking: says so")
+	Mock.advance(2)
+	ns.UI.Update()
+end)
+
+scenario("sorting by column", function()
+	world()
+	local ns = start()
+	Mock.item(1007, { name = "Aardvark Boots", classID = 4, quality = 2, ilvl = 28, equipLoc = "INVTYPE_FEET" })
+	Mock.auction(1001, 900)  -- Bandit Cloak, profit 145
+	Mock.auction(1007, 950)  -- Aardvark Boots, profit 95
+	Mock.auction(1002, 800)  -- Rusty Sword, value 985, profit 185
+	scan(ns)
+	eq(ns.S.rows[1].id, 1002, "default: highest profit first")
+	local headers = {}
+	for _, w in ipairs(Mock.widgets()) do
+		if w.col then headers[w.col] = w end
+	end
+	check(headers.profit and headers.price and headers.name, "headers exist")
+	headers.price:GetScript("OnClick")(headers.price)
+	eq(ns.S.rows[1].id, 1002, "by price, cheapest first")
+	eq(ns.S.rows[3].id, 1007, "dearest last")
+	headers.price:GetScript("OnClick")(headers.price)
+	eq(ns.S.rows[1].id, 1007, "click again reverses")
+	headers.name:GetScript("OnClick")(headers.name)
+	eq(ns.S.rows[1].id, 1007, "by name")
+	headers.pct:GetScript("OnClick")(headers.pct)
+	eq(ns.S.rows[1].id, 1002, "by margin")
+	headers.profit:GetScript("OnClick")(headers.profit)
+	eq(ns.db.sort, "profit", "profit header")
+	eq(ns.S.rows[1].id, 1002, "by profit, highest first")
+	-- buyable rows stay on top whatever the sort
+	ns.Slash("margin 15") -- only the sword (23%) qualifies; cloak is 16%... and passes too
+	Mock.advance(3)
+	headers.price:GetScript("OnClick")(headers.price)
+	headers.price:GetScript("OnClick")(headers.price) -- dearest first
+	check(ns.S.rows[1].alive, "buyable first")
+	check(not ns.S.rows[#ns.S.rows].alive, "greyed last")
+end)
+
+scenario("closing the auction house clears the list", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 900)
+	scan(ns)
+	eq(#ns.S.rows, 1, "one near miss listed")
+	Mock.fire("AUCTION_HOUSE_CLOSED")
+	eq(#ns.S.rows, 0, "list emptied")
+	open(ns)
+	eq(#ns.RowsShown(), 0, "nothing stale shown after reopening")
+end)
+
+scenario("missing material prices are reported once", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	scan(ns)
+	local n = 0
+	for _, line in ipairs(Mock.printed) do
+		if line:find("No auction price for", 1, true) then n = n + 1 end
+	end
+	eq(n, 1, "reported")
+	Mock.advance(6)
+	ns.StartScan(true)
+	Mock.advance(40)
+	n = 0
+	for _, line in ipairs(Mock.printed) do
+		if line:find("No auction price for", 1, true) then n = n + 1 end
+	end
+	eq(n, 1, "not repeated when nothing changed")
+end)
+
+scenario("auto refresh", function()
+	world()
+	local ns = Mock.load(ADDON_DIR)
+	ns.db.auto, ns.db.autoSecs, ns.db.fullSecs = true, 30, 120
+	Mock.auction(1001, 900) -- a near miss to watch
+	open(ns)
+	Mock.advance(2)
+	check(not ns.S.scanning, "gives the auction house a moment to load first")
+	Mock.advance(3)
+	check(ns.S.scanning, "starts by itself after opening")
+	Mock.advance(40)
+	eq(ns.B.state, "DONE", "nothing profitable")
+	eq(Mock.calls("browse"), 2, "one full scan (green and blue)")
+	check(ns.StatusText():find("Next check in", 1, true), "status counts down")
+
+	-- quick checks instead of full scans
+	Mock.advance(45)
+	check(Mock.calls("keys") >= 1, "a quick check ran")
+	eq(Mock.calls("browse"), 2, "without reading everything again")
+
+	-- a cheap copy of the watched item appears: found by the quick check
+	local sounds = Mock.sounds
+	Mock.auction(1001, 500)
+	Mock.advance(35)
+	eq(ns.B.state, "ARMED", "found and armed")
+	eq(ns.B.listing.price, 500, "at the new price")
+	eq(Mock.sounds, sounds + 1, "one sound for the new deal")
+	eq(Mock.calls("bid"), 0, "auto refresh never buys")
+	eq(Mock.calls("browse"), 2, "still no second full scan")
+
+	-- left alone while armed: prices are re-checked, no new sound
+	local keys = Mock.calls("keys")
+	Mock.advance(40)
+	check(Mock.calls("keys") > keys, "re-checked while you were away")
+	eq(ns.B.state, "ARMED", "still armed")
+	eq(Mock.sounds, sounds + 1, "no repeat sound for the same deal")
+
+	-- buying it puts the item in the index
+	press(ns)
+	eq(Mock.calls("bid"), 1, "bought on a press")
+	check(ns.sdb.hot["1001:0:0"] and ns.sdb.hot["1001:0:0"].hits >= 3, "indexed as a recurring item")
+
+	-- nothing left: quick checks first, then a full scan once it is due
+	local browse = Mock.calls("browse")
+	Mock.advance(200)
+	check(Mock.calls("browse") >= browse + 2, "full scan when quick checks keep coming up empty")
+	check(Mock.calls("browse") <= browse + 4, "but not on every cycle")
+	eq(Mock.AH.violations, 0, "throttle respected throughout")
+	eq(Mock.calls("bid"), 1, "and nothing was bought unattended")
+end)
+
+scenario("the index finds a recurring item with nothing on the list", function()
+	world()
+	local ns = Mock.load(ADDON_DIR)
+	ns.sdb = nil
+	ns.InitDB()
+	ns.sdb.hot["1001:0:0"] = { id = 1001, lvl = 0, suf = 0, q = 2, k = "armor", il = 28, hits = 5, last = time(), n = "Bandit Cloak" }
+	ns.db.auto, ns.db.autoSecs, ns.db.fullSecs = true, 20, 600
+	open(ns)
+	Mock.advance(45)
+	eq(ns.B.state, "DONE", "first full scan: nothing")
+	eq(#ns.S.rows, 0, "empty list")
+	local browse = Mock.calls("browse")
+	Mock.auction(1001, 400)
+	Mock.advance(30)
+	eq(ns.B.state, "ARMED", "the indexed item was found by a quick check")
+	eq(Mock.calls("browse"), browse, "no full scan was needed")
+	eq(ns.B.row.id, 1001, "the cloak")
+	-- an ignored item leaves the list and is never watched
+	ns.Slash("ignore 1001")
+	eq(#ns.S.rows, 0, "ignoring removes the row at once")
+	check(ns.B.state ~= "ARMED", "and disarms it")
+	eq(#ns.WatchList(), 0, "ignored items are left out of the watch list")
+end)
+
+scenario("auto refresh without the quick query", function()
+	world()
+	local ns = Mock.load(ADDON_DIR)
+	ns.db.auto, ns.db.autoSecs, ns.db.fullSecs = true, 20, 60
+	C_AuctionHouse.SearchForItemKeys = nil -- a client without it
+	Mock.auction(1001, 900)
+	open(ns)
+	Mock.advance(200)
+	check(ns.S.noKeySearch, "noticed that the quick query is unavailable")
+	check(Mock.calls("browse") >= 4, "falls back to full scans")
+	check(Mock.calls("browse") <= 22, "at the quick-check pace, not faster: " .. Mock.calls("browse"))
+	-- and one that never answers
+	world()
+	ns = Mock.load(ADDON_DIR)
+	ns.db.auto, ns.db.autoSecs, ns.db.fullSecs = true, 20, 60
+	Mock.AH.keysSilent = true
+	Mock.auction(1001, 900)
+	open(ns)
+	Mock.advance(400)
+	check(ns.S.noKeySearch, "gives up on a quick query that never answers")
+	check(Mock.calls("keys") <= 3, "after three tries")
+	Mock.auction(1001, 400)
+	Mock.advance(90)
+	eq(ns.B.state, "ARMED", "full scans still find the deal")
+end)
+
+scenario("auto refresh stays quiet when the window is closed", function()
+	world()
+	local ns = Mock.load(ADDON_DIR)
+	ns.db.auto = true
+	Mock.auction(1001, 500)
+	open(ns)
+	Mock.advance(0.5)
+	ns.UI.Hide()
+	local before = #Mock.AH.log
+	Mock.advance(120)
+	eq(#Mock.AH.log, before, "no queries while the window is hidden")
+	-- and with no item quality enabled it does not spam
+	ns.UI.Show()
+	ns.db.qualities = { [2] = false, [3] = false, [4] = false }
+	Mock.printed = {}
+	Mock.advance(60)
+	eq(#Mock.printed, 0, "no chat spam when it cannot scan")
+end)
+
+local function scanCalls()
+	return Mock.calls("browse") + Mock.calls("more") + Mock.calls("keys")
+end
+
+local function manyCandidates(n)
+	for i = 1, n do
+		Mock.item(3000 + i, { name = "Candidate " .. i, classID = 4, quality = 2, ilvl = 28, equipLoc = "INVTYPE_LEGS" })
+		Mock.auction(3000 + i, 400 + i)
+	end
+end
+
+scenario("buying while a scan runs in the background", function()
+	world()
+	local ns = start()
+	manyCandidates(12)
+	scan(ns)
+	eq(ns.B.state, "ARMED", "armed after the first scan")
+	eq(#ns.S.rows, 12, "twelve candidates")
+	local armed = ns.B.row
+
+	ns.StartScan()
+	check(ns.S.scanning, "second scan running")
+	eq(ns.B.state, "ARMED", "the armed item is not taken away")
+	check(ns.B.row == armed, "same row")
+	eq(#ns.RowsShown(), 12, "the list stays up during the scan")
+	check(ns.StatusText():find("READY", 1, true) and ns.StatusText():find("background", 1, true), "status: ready, scan in the background")
+
+	ns.B.Press()
+	local before = scanCalls()
+	Mock.advance(1.5)
+	eq(Mock.calls("bid"), 1, "bought while the scan runs")
+	eq(ns.B.state, "ARMED", "next item armed while the scan runs")
+	press(ns) press(ns)
+	eq(Mock.calls("bid"), 3, "three bought during the scan")
+	check(scanCalls() > before, "the scan moved on in the gaps between purchases")
+	-- no scan query was ever sent while a purchase was under way
+	local clash = 0
+	for _, e in ipairs(Mock.AH.log) do
+		if e.kind == "browse" or e.kind == "more" or e.kind == "keys" then
+			for _, b in ipairs(Mock.AH.log) do
+				if b.kind == "bid" and e.at > b.at and e.at < b.at + 0.2 then clash = clash + 1 end
+			end
+		end
+	end
+	eq(clash, 0, "nothing sent in the middle of a purchase")
+
+	Mock.advance(40) -- stop pressing: the scan carries on and completes
+	check(not ns.S.scanning, "scan completes once you pause")
+	eq(ns.B.state, "ARMED", "still armed after the list was replaced")
+	local seen, dupes = {}, 0
+	for _, r in ipairs(ns.S.rows) do
+		if seen[r.ks] then dupes = dupes + 1 end
+		seen[r.ks] = true
+	end
+	eq(dupes, 0, "no duplicate rows after the merge")
+	eq(#ns.S.rows, 9, "twelve minus the three bought: the scan's older picture does not bring them back")
+	check(ns.S.byKey[ns.B.row.ks] == ns.B.row, "the armed row is the one in the list")
+	press(ns)
+	eq(Mock.calls("bid"), 4, "and buying continues")
+	eq(Mock.AH.violations, 0, "throttle respected")
+end)
+
+scenario("picking a row while a scan runs", function()
+	world()
+	local ns = start()
+	manyCandidates(6)
+	scan(ns)
+	Mock.advance(10) -- armed item left alone, so the scan may run
+	ns.StartScan()
+	Mock.advance(0.3)
+	check(ns.S.scanning, "scan running")
+	local other = ns.S.rows[4]
+	ns.B.Select(other)
+	Mock.advance(2)
+	eq(ns.B.state, "ARMED", "picked row checked and armed during the scan")
+	check(ns.B.row == other, "it is the row that was clicked")
+	press(ns)
+	eq(Mock.calls("bid"), 1, "and bought")
+	Mock.advance(40)
+	check(not ns.S.scanning, "scan completes")
+end)
+
+scenario("a scan that sees a cheaper copy of the armed item re-reads it", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	scan(ns)
+	eq(ns.B.listing.price, 500, "armed at 500")
+	Mock.auction(1001, 450)
+	Mock.advance(10)
+	scan(ns)
+	eq(ns.B.state, "ARMED", "armed again")
+	eq(ns.B.listing.price, 450, "on the cheaper listing")
+	-- and one that no longer sees it at all
+	Mock.AH.auctions = {}
+	Mock.advance(10)
+	scan(ns)
+	eq(ns.B.state, "DONE", "disarmed when the item is gone")
+	eq(Mock.calls("bid"), 0, "nothing bought along the way")
+end)
+
+scenario("quick check while armed", function()
+	world()
+	local ns = Mock.load(ADDON_DIR)
+	ns.db.auto, ns.db.autoSecs, ns.db.fullSecs = true, 20, 600
+	ns.db.jumpPct = 0 -- this scenario is about scans, not price jumps
+	Mock.auction(1001, 500)
+	Mock.auction(1002, 600)
+	open(ns)
+	Mock.advance(45)
+	eq(ns.B.state, "ARMED", "armed after the first automatic scan")
+	local row, listing = ns.B.row, ns.B.listing
+	local keys = Mock.calls("keys")
+	Mock.advance(30)
+	check(Mock.calls("keys") > keys, "quick check ran while armed")
+	check(ns.B.row == row and ns.B.listing.id == listing.id and ns.B.listing.price == listing.price,
+		"armed listing unchanged when nothing changed")
+	eq(ns.B.state, "ARMED", "still armed")
+	-- a cheaper copy appears: the quick check notices and re-arms on it
+	Mock.auction(row.id, 300)
+	Mock.advance(30)
+	eq(ns.B.state, "ARMED", "armed")
+	eq(ns.B.listing.price, 300, "on the cheaper listing")
+	-- keep pressing: quick checks stay out of the way
+	keys = Mock.calls("keys")
+	for _ = 1, 6 do
+		ns.B.Press()
+		Mock.advance(5)
+	end
+	check(Mock.calls("bid") >= 2, "bought what was there")
+	eq(Mock.AH.violations, 0, "throttle respected")
+end)
+
+scenario("the buyer's check is never stuck behind scan work", function()
+	world()
+	local ns = start()
+	local sent = {}
+	local function fake(kind)
+		return { kind = kind, timeout = 1, send = function() sent[#sent + 1] = kind end,
+			match = function() return false end, onDone = function() end }
+	end
+	ns.B.state = "SEARCHING"
+	ns.Q.Push(fake("browse"), true) -- e.g. a scan page being retried
+	ns.Q.Push(fake("search"))
+	ns.Q.Pump()
+	eq(sent[1], "search", "the buyer's check goes first")
+	Mock.advance(3)
+	eq(#sent, 1, "scan work waits while the buyer is busy")
+	ns.B.state = "DONE"
+	Mock.advance(1)
+	eq(sent[2], "browse", "and goes out once the buyer is done")
+	-- while something is READY, scans go on; while you press Buy they go out
+	-- in the gap right after each purchase
+	ns.B.state, ns.B.armedAt, ns.B.lastTouch, ns.B.gapUntil = "ARMED", GetTime(), nil, nil
+	check(not ns.B.Holds(), "being armed does not hold scans")
+	ns.B.lastTouch = GetTime()
+	check(ns.B.Holds(), "pressing holds them")
+	ns.B.gapUntil = GetTime() + 0.8
+	check(not ns.B.Holds(), "except right after a purchase")
+	Mock.advance(1)
+	check(ns.B.Holds(), "the gap is short")
+	Mock.advance(3)
+	check(not ns.B.Holds(), "and once you stop pressing, they go on")
+	ns.B.state = "DONE"
+end)
+
+scenario("purchase log", function()
+	world()
+	local ns = start()
+	ns.Slash("log")
+	check(Mock.printed[#Mock.printed]:find("No purchases", 1, true), "empty log says so")
+	Mock.auction(1001, 500)
+	Mock.auction(1001, 900)
+	scan(ns)
+	press(ns)
+	-- one bought by hand over the limit
+	ns.B.Select(ns.S.rows[1])
+	Mock.advance(2)
+	ns.B.Accept()
+	press(ns)
+	eq(#ns.db.log, 2, "two purchases recorded")
+	eq(ns.db.log[1].price, 500, "first price")
+	eq(ns.db.log[2].price, 900, "second price")
+	eq(ns.db.log[2].accepted, true, "the hand-accepted one is marked")
+	eq(ns.db.log[1].accepted, nil, "the normal one is not")
+	Mock.printed = {}
+	ns.Slash("log")
+	local text = table.concat(Mock.printed, "\n")
+	check(text:find("paid", 1, true) and text:find("accepted by hand", 1, true), "log lists what was paid")
+	check(text:find("Most ever paid", 1, true), "and the highest price")
+	check(text:find("No purchase cost more than its expected value", 1, true), "and whether anything was bought at a loss")
+	ns.Slash("log 1")
+end)
+
+scenario("with a minimum set, whatever meets it is simply buyable", function()
+	world()
+	local ns = start()
+	eq(ns.db.confirm, "auto", "default mode")
+	check(not ns.Confirming(), "a minimum is set, so nothing asks")
+	-- a price jump inside the limit, and more copies than the bulk check allows
+	Mock.auction(1001, 300)
+	Mock.auction(1001, 500)
+	Mock.auction(1001, 510)
+	Mock.auction(1001, 700)
+	Mock.auction(1001, 800)
+	Mock.auction(1001, 830)
+	Mock.auction(1001, 900) -- over the 836 limit
+	scan(ns)
+	eq(ns.B.state, "ARMED", "armed, no question asked about six copies")
+	for _ = 1, 6 do press(ns) end
+	eq(Mock.calls("bid"), 6, "every listing that meets the minimum is bought, jumps or not")
+	eq(ns.S.session.spent, 300 + 500 + 510 + 700 + 800 + 830, "each at its own price")
+	press(ns) press(ns)
+	eq(Mock.calls("bid"), 6, "the one over the limit is still not bought")
+	check(not ns.LimitsText():find("jump", 1, true), "header no longer talks about jump stops")
+end)
+
+scenario("with no minimum set, it asks again", function()
+	world()
+	local ns = start()
+	ns.db.minMargin, ns.db.minProfit = 0, 0
+	check(ns.Confirming(), "nothing set: confirmations are on")
+	Mock.auction(1001, 500)
+	Mock.auction(1001, 900)
+	scan(ns)
+	press(ns)
+	eq(Mock.calls("bid"), 1, "first one bought")
+	eq(ns.B.state, "JUMP", "then it stops on the jump")
+	-- setting a minimum releases it at once
+	ns.Slash("minprofit 1s")
+	check(not ns.Confirming(), "a minimum profit switches confirmations off")
+	eq(ns.B.state, "ARMED", "the stopped item becomes buyable")
+	press(ns)
+	eq(Mock.calls("bid"), 2, "and is bought")
+	-- explicit modes
+	ns.Slash("confirm always") check(ns.Confirming(), "always")
+	ns.Slash("confirm never")  check(not ns.Confirming(), "never")
+	ns.db.minMargin, ns.db.minProfit = 0, 0
+	check(not ns.Confirming(), "never means never, even with nothing set")
+	ns.Slash("confirm auto")   check(ns.Confirming(), "auto with nothing set asks")
+	ns.Slash("confirm") ns.Slash("confirm nonsense") ns.Slash("settings")
+	eq(ns.db.confirm, "auto", "bad input leaves the mode alone")
+end)
+
+local L_BRILLIANT, NEXUS = 14344, 20725
+
+scenario("materials are valued at the lowest asking price", function()
+	world()
+	local ns = start()
+	eq(ns.db.depth, 1, "default depth")
+	Mock.AH.commodities[STRANGE] = { { 100, 3 }, { 300, 100 } } -- three cheap units, then the rest
+	Mock.auction(1001, 500)
+	scan(ns)
+	eq(ns.RawMatPrice(STRANGE), 100, "the cheapest listing is what you would have to undercut")
+	-- your own cheapest listing counts too
+	Mock.AH.commodities[SOUL] = { { 350, 5, own = true }, { 400, 50 } }
+	ns.StartScan(true)
+	Mock.advance(40)
+	eq(ns.RawMatPrice(SOUL), 350, "your own listing sets the price as well")
+	-- the old behaviour is still available
+	ns.Slash("depth 10")
+	ns.StartScan(true)
+	Mock.advance(40)
+	eq(ns.RawMatPrice(STRANGE), 300, "depth 10 looks past the first three units")
+end)
+
+scenario("settings from before 0.5 switch to lowest-ask pricing", function()
+	world()
+	DESniperDB = { depth = 10, minMargin = 5 }
+	local ns = Mock.load(ADDON_DIR)
+	eq(ns.db.depth, 1, "depth reset once")
+	ns.db.depth = 10
+	ns.InitDB()
+	eq(ns.db.depth, 10, "a later choice of your own is kept")
+end)
+
+scenario("long shots are not counted", function()
+	world()
+	Mock.AH.commodities[L_BRILLIANT] = { { 25000, 40 } }
+	Mock.AH.commodities[NEXUS] = { { 570000, 3 } }
+	Mock.item(1010, { name = "Bindings of Elements", classID = 4, quality = 3, ilvl = 57, equipLoc = "INVTYPE_WRIST" })
+	local ns = start()
+	Mock.auction(1010, 26500) -- 2g 65s, as in the report
+	scan(ns)
+	local net, gross = ns.Value(3, "armor", 57)
+	eq(gross, 24875, "99.5% of one shard at 2g 50s, the crystal left out")
+	eq(net, 23631, "after the 5% cut")
+	eq(alive(ns), 0, "a 2g 65s blue is not a deal when the shard sells for 2g 50s")
+	press(ns)
+	eq(Mock.calls("bid"), 0, "not bought")
+	local row = { quality = 3, kind = "armor", ilvl = 57 }
+	ns.Reprice(row)
+	local said = false
+	for _, line in ipairs(ns.Breakdown(row)) do
+		if line[2]:find("not counted", 1, true) then said = true end
+	end
+	check(said, "the tooltip says the crystal is not counted")
+	-- counting it is a choice
+	ns.Slash("longshots on")
+	eq((ns.Value(3, "armor", 57)), math.floor((0.995 * 25000 + 0.005 * 570000) * 0.95), "with long shots on the crystal is included")
+end)
+
+scenario("material prices are refreshed while you buy", function()
+	world()
+	local ns = start()
+	ns.db.matSecs = 60
+	for i = 1, 40 do
+		Mock.item(4000 + i, { name = "Cloak " .. i, classID = 4, quality = 2, ilvl = 28, equipLoc = "INVTYPE_CLOAK" })
+		Mock.auction(4000 + i, 500)
+	end
+	scan(ns)
+	eq(ns.B.state, "ARMED", "armed")
+	eq(ns.B.row.value, 1045, "valued on the first prices")
+	local firstCheck = ns.sdb.mats[SOUL].checked
+	-- the market drops while you keep pressing every two seconds
+	Mock.AH.commodities[SOUL] = { { 100, 50 } }
+	Mock.AH.commodities[G_ASTRAL] = { { 300, 20 } }
+	Mock.AH.commodities[L_ASTRAL] = { { 90, 30 } }
+	Mock.AH.commodities[L_GLIM] = { { 500, 12 } }
+	local boughtBefore = Mock.calls("bid")
+	for _ = 1, 60 do
+		ns.B.Press()
+		Mock.advance(2)
+	end
+	check(ns.sdb.mats[SOUL].checked > firstCheck, "materials were looked up again during the streak")
+	eq(ns.RawMatPrice(SOUL), 100, "the new price is in use")
+	local value = ns.Value(2, "armor", 28)
+	check(value < 500, "a cloak is now worth less than it costs (" .. tostring(value) .. ")")
+	eq(ns.B.state, "DONE", "buying stopped by itself")
+	eq(alive(ns), 0, "nothing left that passes")
+	local bought = Mock.calls("bid") - boughtBefore
+	check(bought > 0 and bought <= 35, "bought only until the next re-price (" .. bought .. " of 40)")
+	local after = Mock.calls("bid")
+	press(ns) press(ns)
+	eq(Mock.calls("bid"), after, "and nothing more on later presses")
+	eq(Mock.AH.violations, 0, "throttle respected")
+end)
+
+scenario("no purchase on material prices that are overdue", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	scan(ns)
+	eq(ns.B.state, "ARMED", "armed")
+	-- pretend the prices were last looked at long ago
+	for _, m in pairs(ns.sdb.mats) do m.checked = time() - 1000 end
+	ns.B.Press()
+	eq(Mock.calls("bid"), 0, "the press does not buy")
+	check(ns.NoticeText() and ns.NoticeText():find("Re-pricing", 1, true), "and says it is re-pricing")
+	Mock.advance(6)
+	check(ns.MatsAge(ns.MatsNeeded()) < 60, "prices are current again")
+	eq(ns.B.state, "ARMED", "still armed: it still passes")
+	check(ns.LimitsText():find("materials priced", 1, true), "the header shows how old the prices are")
+	press(ns)
+	eq(Mock.calls("bid"), 1, "and now it buys")
+	ns.Slash("mats") ns.Slash("matrefresh 90") ns.Slash("settings")
+	eq(ns.db.matSecs, 90, "refresh interval command")
+end)
+
+scenario("a material refresh survives a scan starting and the auction house closing", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 900)
+	scan(ns)
+	for _, m in pairs(ns.sdb.mats) do m.checked = time() - 1000 end
+	Mock.advance(1.2)
+	check(ns.MatPass.left > 0, "refresh started by itself")
+	ns.StartScan() -- a scan starting must not strand it
+	Mock.advance(40)
+	eq(ns.MatPass.left, 0, "refresh completed")
+	check(not ns.S.scanning, "and so did the scan")
+	for _, m in pairs(ns.sdb.mats) do m.checked = time() - 1000 end
+	Mock.advance(0.2)
+	Mock.fire("AUCTION_HOUSE_CLOSED")
+	eq(ns.MatPass.left, 0, "closing the auction house clears it")
+	open(ns)
+	scan(ns)
+	Mock.advance(130)
+	check(ns.MatsAge(ns.MatsNeeded()) < 125, "and refreshes resume afterwards")
+end)
+
+scenario("after a purchase the most profitable item is next", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 400)
+	Mock.auction(1001, 700)
+	Mock.auction(1006, 500) -- same kind of item as 1001: same value
+	scan(ns)
+	eq(ns.B.state, "ARMED", "armed")
+	eq(ns.B.row.id, 1001, "the cheapest first")
+	press(ns)
+	eq(Mock.calls("bid"), 1, "bought")
+	Mock.advance(2)
+	eq(ns.B.state, "ARMED", "armed again")
+	eq(ns.B.row and ns.B.row.id, 1006, "the other item, now the more profitable one")
+	eq(ns.B.listing and ns.B.listing.price, 500, "at its price")
+	ns.UI.Update()
+	eq(ns.S.rows[1].id, 1006, "and it is on top of the list")
+	eq(ns.S.rows[2].shownPrice, 700, "the bought item shows its next listing")
+	-- the price went up 1s on the 4s paid: +25%, red
+	local delta, pct, grade = ns.PriceChange(ns.B.row)
+	eq(delta, 100, "change against the last price paid")
+	eq(grade, "up3", "graded as a big rise")
+	check(ns.StatusText():find("up 1s (+25.0%)", 1, true), "the status line says it went up")
+	check(ns.UI.rowFrames[1].cells.change:GetText():find("+1s", 1, true), "the Change column shows it")
+	press(ns)
+	Mock.advance(2)
+	eq(Mock.calls("bid"), 2, "second purchase")
+	eq(ns.B.row and ns.B.row.id, 1001, "then the remaining listing")
+	eq(ns.B.listing and ns.B.listing.price, 700, "at 7s")
+	local log = ns.db.log
+	eq(#log, 2, "two purchases logged")
+	eq(log[2].prev, 400, "the second remembers the price paid before it")
+	eq(log[2].id, 1006, "and which item")
+	check(log[2].bk ~= nil and log[2].bk == log[1].bk, "both are the same kind")
+end)
+
+scenario("a live price that drops an item down the list moves on to the best", function()
+	world()
+	local ns = start()
+	local a = Mock.auction(1001, 400)
+	Mock.auction(1001, 760)
+	Mock.auction(1006, 500)
+	Mock.auction(1002, 400) -- a weapon: 9s 85c value, 5s 85c profit
+	scan(ns)
+	-- the first item's cheap listing sells to someone else before it is bought
+	eq(ns.B.row.id, 1001, "armed on the cheapest")
+	Mock.removeAuction(a)
+	ns.B.Research(ns.B.row)
+	Mock.advance(3)
+	eq(ns.B.state, "ARMED", "armed")
+	eq(ns.B.row and ns.B.row.id, 1002, "the next best, not the one that got dearer")
+	ns.UI.Update()
+	eq(ns.S.rows[1].id, 1002, "on top")
+	eq(ns.S.rows[#ns.S.rows].id, 1001, "the dearer one sank")
+end)
+
+scenario("a clicked row is one purchase, then the list decides again", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 400)
+	Mock.auction(1006, 600)
+	Mock.auction(1006, 610)
+	scan(ns)
+	local pick
+	for _, r in ipairs(ns.S.rows) do if r.id == 1006 then pick = r end end
+	ns.B.Select(pick)
+	Mock.advance(2)
+	eq(ns.B.row and ns.B.row.id, 1006, "the clicked item is armed")
+	press(ns)
+	Mock.advance(2)
+	eq(Mock.calls("bid"), 1, "bought it")
+	eq(ns.B.row and ns.B.row.id, 1001, "then back to the most profitable")
+end)
+
+scenario("prices paid survive a reload for an hour", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 400)
+	Mock.auction(1006, 600)
+	scan(ns)
+	press(ns)
+	eq(Mock.calls("bid"), 1, "bought")
+	local saved = DESniperDB
+	ns = Mock.load(ADDON_DIR)
+	check(DESniperDB == saved, "same saved data")
+	local bk = saved.log[1].bk
+	eq(ns.LastPaid(bk), 400, "last price paid is known again")
+	saved.log[1].t = time() - 4000
+	ns = Mock.load(ADDON_DIR)
+	eq(ns.LastPaid(bk), nil, "but not after an hour")
+	saved.log[1].t = time()
+	saved.log[1].sc = "OtherRealm-Horde"
+	ns = Mock.load(ADDON_DIR)
+	eq(ns.LastPaid(bk), nil, "nor from another realm")
+end)
+
+scenario("purchases panel", function()
+	world()
+	local ns = start()
+	check(DESniperFrame.panel:IsShown(), "shown by default")
+	check(DESniperFrame.logEmpty:IsShown(), "says nothing was bought yet")
+	Mock.auction(1001, 400)
+	Mock.auction(1006, 500)
+	scan(ns)
+	press(ns)
+	Mock.advance(2)
+	press(ns)
+	Mock.advance(2)
+	ns.UI.Update()
+	check(not DESniperFrame.logEmpty:IsShown(), "empty note hidden")
+	local l1, l2, l3 = ns.UI.logLines[1], ns.UI.logLines[2], ns.UI.logLines[3]
+	check(l1:IsShown() and l2:IsShown() and not l3:IsShown(), "one line per purchase")
+	eq(l1.entry.price, 500, "newest first")
+	check(l1.cells.change:GetText():find("+1s", 1, true), "change against the one before")
+	eq(l2.cells.change:GetText(), "", "nothing to compare the first with")
+	check(l1.cells.paid:GetText():find("5", 1, true), "price paid shown")
+	l1:GetScript("OnEnter")(l1)
+	l1:GetScript("OnLeave")(l1)
+	local h = DESniperFrame:GetHeight()
+	DESniperFrame.logToggle:Click()
+	check(not ns.db.showLog and not DESniperFrame.panel:IsShown(), "the button hides it")
+	DESniperFrame.logToggle:Click()
+	check(ns.db.showLog and DESniperFrame.panel:IsShown(), "and shows it again")
+	ns.Slash("panel off")
+	check(not DESniperFrame.panel:IsShown(), "/des panel off")
+	ns.Slash("panel on")
+	ns.Slash("log 5")
+	local found = false
+	for _, line in ipairs(Mock.printed) do
+		if line:find("on the one before", 1, true) then found = true end
+	end
+	check(found, "/des log shows the change too")
+end)
+
+scenario("arcane salvager", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 870) -- over the 8s 36c limit without it, under 9s 04c with it
+	Mock.auction(1003, 3000)
+	scan(ns)
+	eq(ns.B.row and ns.B.row.id, 1003, "only the blue passes without it")
+	eq((ns.Value(2, "armor", 28)), 1045, "green value without it")
+	DESniperFrame.salv:Click()
+	-- the mock checkbox does not flip itself
+	DESniperFrame.salv:SetChecked(true)
+	DESniperFrame.salv:GetScript("OnClick")(DESniperFrame.salv)
+	check(ns.db.salvager, "ticked")
+	eq((ns.Value(2, "armor", 28)), 1130, "dust and essence +10% on greens")
+	eq((ns.Value(2, "armor", 28, true)), 1045, "plain value still available")
+	eq((ns.Value(3, "armor", 33)), 5700, "a blue's single shard is unchanged")
+	local green
+	for _, r in ipairs(ns.S.rows) do if r.id == 1001 then green = r end end
+	check(green and green.alive, "the green is now buyable")
+	eq(green.maxPrice, 904, "with the higher limit")
+	check(ns.NeedsSalvager(green), "marked as passing only with the Salvager")
+	ns.UI.Update()
+	check(ns.LimitsText():find("Salvager +10%", 1, true), "the header says it is assumed")
+	local lines = ns.Breakdown(green)
+	local saw = false
+	for _, l in ipairs(lines) do if l[1]:find("Without the Arcane Salvager", 1, true) then saw = true end end
+	check(saw, "the tooltip shows the value without it")
+	press(ns) -- the blue first: more profit
+	Mock.advance(2)
+	eq(ns.B.row and ns.B.row.id, 1001, "then the green")
+	check(ns.StatusText():find("only with the Salvager", 1, true), "the status line says why")
+	press(ns)
+	Mock.advance(2)
+	eq(Mock.calls("bid"), 2, "both bought")
+	eq(ns.db.log[2].salv, 10, "the log notes the Salvager was counted")
+	ns.Slash("salvager 20")
+	eq(ns.db.salvagerPct, 20, "/des salvager 20")
+	DESniperFrame.salvPct:SetText("15")
+	DESniperFrame.salvPct:GetScript("OnEditFocusLost")(DESniperFrame.salvPct)
+	eq(ns.db.salvagerPct, 15, "the % box")
+	ns.Slash("salvager off")
+	check(not ns.db.salvager, "/des salvager off")
+	eq((ns.Value(2, "armor", 28)), 1045, "back to plain values")
+end)
+
+scenario("best first stays quiet while nothing changes", function()
+	world()
+	local ns = Mock.load(ADDON_DIR)
+	ns.db.auto, ns.db.autoSecs = true, 20
+	Mock.auction(1001, 400)
+	Mock.auction(1006, 500)
+	Mock.auction(1002, 450)
+	Mock.auction(1003, 3000, { mine = true }) -- your own listing: never bought
+	open(ns)
+	Mock.advance(60)
+	eq(ns.B.state, "ARMED", "armed")
+	-- live checks of other items (not the material re-pricing, and not the
+	-- READY item, which is read again every 20 s on purpose)
+	local armedId = ns.B.row.id
+	local function itemSearches(id, other)
+		local n = 0
+		for _, e in ipairs(Mock.AH.log) do
+			local d = tonumber(e.detail)
+			if e.kind == "search" and d and d < 2000 and ((other and d ~= id) or (not other and d == id)) then n = n + 1 end
+		end
+		return n
+	end
+	local before, beforeArmed = itemSearches(armedId, true), itemSearches(armedId)
+	Mock.advance(300)
+	check(itemSearches(armedId, true) - before <= 3, "no stream of live checks: " .. (itemSearches(armedId, true) - before))
+	local rereads = itemSearches(armedId) - beforeArmed
+	check(rereads >= 10 and rereads <= 16, "the READY item re-read about every 20 s: " .. rereads)
+	eq(ns.B.row and ns.B.row.id, 1001, "still on the best")
+	eq(Mock.AH.violations, 0, "no throttle violations")
+	-- a better one appears: the next quick check moves to it
+	Mock.auction(1006, 200)
+	Mock.advance(30)
+	eq(ns.B.row and ns.B.row.id, 1006, "moved to the new best")
+	eq(ns.B.listing and ns.B.listing.price, 200, "at its price")
+end)
+
+scenario("closing the window stops all queries", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 400)
+	Mock.auction(1006, 500)
+	scan(ns)
+	eq(ns.B.state, "ARMED", "armed")
+	ns.db.auto, ns.db.autoSecs = true, 20
+	ns.StartScan()
+	check(ns.S.scanning, "a scan is running")
+	DESniperFrame:Hide() -- the X
+	check(not ns.S.scanning, "the scan stops at once")
+	eq(#ns.Q.list, 0, "nothing left queued")
+	eq(ns.B.state, "IDLE", "nothing armed")
+	local n = #Mock.AH.log
+	Mock.advance(300)
+	eq(#Mock.AH.log, n, "not a single query while the window is closed")
+	check(#ns.S.rows > 0, "the list is kept")
+	ns.B.Press() -- a /click macro while it is closed
+	Mock.advance(1)
+	check(DESniperFrame:IsShown(), "the buy key opens it again")
+	DESniperFrame:Hide()
+	ns.UI.Show()
+	Mock.advance(3)
+	eq(ns.B.state, "ARMED", "opening it again picks up where the list is")
+	eq(ns.B.row and ns.B.row.id, 1001, "with the best item")
+	press(ns)
+	eq(Mock.calls("bid"), 1, "and buys")
+end)
+
+-- A search of yours in Blizzard's window. If it goes out while the query
+-- limit is busy, that is counted against you, not the addon.
+local function userQuery(fn)
+	local v = Mock.AH.violations
+	fn()
+	Mock.AH.violations = v
+end
+
+scenario("your own searches pause the addon", function()
+	world()
+	local ns = Mock.load(ADDON_DIR)
+	ns.db.auto, ns.db.autoSecs = true, 20
+	Mock.auction(1001, 900)
+	Mock.auction(1006, 950)
+	open(ns)
+	Mock.advance(1)
+	-- Blizzard's window loads your favorites when it opens
+	userQuery(function() C_AuctionHouse.SendSearchQuery(C_AuctionHouse.MakeItemKey(1003), {}, false) end)
+	check(ns.Paused(), "a search that is not ours pauses")
+	Mock.advance(8)
+	check(not ns.S.scanning, "no scan while paused")
+	check(ns.StatusText():find("Paused", 1, true), "the status says so")
+	Mock.advance(10)
+	check(not ns.Paused(), "the pause ends by itself")
+	Mock.advance(40)
+	eq(ns.B.state, "DONE", "and the first scan has run")
+
+	-- a browse of your own in the middle of a scan
+	manyCandidates(30)
+	ns.StartScan(false, true)
+	Mock.advance(0.3)
+	check(ns.S.scanning, "scanning")
+	local before = #Mock.AH.log
+	userQuery(function() C_AuctionHouse.SendBrowseQuery({ searchString = "large brilliant shard", sorts = {}, filters = {} }) end)
+	check(not ns.S.scanning, "the scan stops: its results were replaced by yours")
+	local mine = #Mock.AH.log - before
+	Mock.advance(8)
+	eq(#Mock.AH.log - before, mine, "nothing sent over your search")
+	-- Blizzard's own list asking for more of what it shows is not a search of yours
+	ns.Resume()
+	userQuery(function() C_AuctionHouse.RequestMoreBrowseResults() end)
+	check(not ns.Paused(), "paging does not pause")
+	-- pressing Buy goes on at once
+	userQuery(function() C_AuctionHouse.SendBrowseQuery({ searchString = "x", sorts = {}, filters = {} }) end)
+	check(ns.Paused(), "paused again")
+	local bids = Mock.calls("bid")
+	ns.B.Press()
+	check(not ns.Paused(), "the buy key ends the pause")
+	check(ns.S.scanning or Mock.calls("bid") > bids, "and acts at once")
+	Mock.advance(40)
+	eq(Mock.AH.violations, 0, "no throttle violations")
+end)
+
+----------------------------------------------------------------------
+-- 0.7: material prices with each purchase, the disenchant window, statistics
+----------------------------------------------------------------------
+
+-- Bought two cloaks (4s, 5s) and a pair of bracers (6s); the AH is then closed.
+local function boughtSome()
+	world()
+	local ns = start()
+	Mock.auction(1001, 400)
+	Mock.auction(1001, 500)
+	Mock.auction(1006, 600)
+	scan(ns)
+	for _ = 1, 3 do
+		press(ns)
+		Mock.advance(2)
+	end
+	eq(Mock.calls("bid"), 3, "three bought")
+	Mock.fire("AUCTION_HOUSE_CLOSED")
+	Mock.advance(0.5)
+	return ns
+end
+
+local SOUL_ID, G_ASTRAL_ID, L_GLIM_ID = 11083, 11082, 11084
+
+scenario("each purchase keeps the material prices of the moment", function()
+	local ns = boughtSome()
+	local e = ns.db.log[1]
+	eq(e.q, 2, "quality kept")
+	eq(e.kind, "armor", "kind kept")
+	eq(e.ilvl, 28, "item level kept")
+	eq(e.mp and e.mp[SOUL_ID], 400, "Soul Dust price then")
+	eq(e.mp and e.mp[G_ASTRAL_ID], 1500, "Greater Astral Essence price then")
+	eq(e.mp and e.mp[L_GLIM_ID], 4000, "Large Glimmering Shard price then")
+	check(ns.SnapshotText(e):find("Soul Dust 4s", 1, true), "readable: " .. ns.SnapshotText(e))
+	ns.Slash("log 3")
+	local saw = false
+	for _, line in ipairs(Mock.printed) do if line:find("Soul Dust 4s", 1, true) then saw = true end end
+	check(saw, "/des log shows them")
+	-- the purchases panel tooltip with prices then and now
+	ns.UI.Show()
+	ns.UI.Update()
+	local l1 = ns.UI.logLines[1]
+	l1:GetScript("OnEnter")(l1)
+end)
+
+scenario("disenchant window: one key, bought items first, output recorded", function()
+	local ns = boughtSome()
+	Mock.give(1002) -- a sword from elsewhere
+	Mock.give(1001)
+	Mock.give(1006)
+	Mock.give(1001)
+	Mock.deResults[1001] = { [SOUL_ID] = 2 }
+	Mock.deResults[1006] = { [SOUL_ID] = 1, [G_ASTRAL_ID] = 1 }
+	Mock.deResults[1002] = { [L_GLIM_ID] = 1 }
+	ns.Slash("de")
+	check(DESniperDEFrame:IsShown(), "/des de opens it")
+	eq(Mock.bindings.N, "DESniperDisenchantButton", "N disenchants while it is open")
+	eq(#ns.D.items, 4, "four items to disenchant")
+	check(ns.D.items[4].id == 1002 and not ns.D.items[4].paid, "the one not bought here last")
+	check(ns.D.next and ns.D.next.paid ~= nil, "a bought one is next")
+	local first = ns.D.next
+	eq(first.id, 1001, "the most profitable bought one first")
+	eq(first.paid, 400, "with the oldest price paid for it")
+	DESniperDisenchantButton:Click()
+	eq(Mock.casts, 1, "the button casts Disenchant on it")
+	Mock.advance(2)
+	eq(#ns.db.des, 1, "the disenchant is recorded")
+	local rec = ns.db.des[1]
+	eq(rec.id, 1001, "which item")
+	eq(rec.out[SOUL_ID], 2, "what it gave")
+	eq(rec.paid, 400, "tied to the 4s purchase")
+	eq(rec.mp[SOUL_ID], 400, "material prices of the day kept")
+	check(ns.db.log[1].de ~= nil, "the purchase is marked disenchanted")
+	check(ns.db.log[2].de == nil, "the other cloak is not")
+	eq(ns.D.next and ns.D.next.id, 1001, "next: the other cloak (5s profit beats the bracers)")
+	eq(ns.D.next and ns.D.next.paid, 500, "now with the 5s purchase")
+	DESniperDisenchantButton:Click()
+	Mock.advance(2)
+	DESniperDisenchantButton:Click()
+	Mock.advance(2)
+	DESniperDisenchantButton:Click()
+	Mock.advance(2)
+	eq(#ns.db.des, 4, "all four done")
+	eq(Mock.countItem(1001) + Mock.countItem(1006) + Mock.countItem(1002), 0, "bags empty of them")
+	eq(ns.db.des[4].id, 1002, "the sword last")
+	eq(ns.db.des[4].paid, nil, "not bought here")
+	check(ns.D.next == nil, "nothing left")
+	check(not DESniperDisenchantButton:IsEnabled(), "button off")
+	-- the last disenchants panel: hovering a line
+	for _, w in ipairs(Mock.widgets()) do
+		if w.rec and w._scripts.OnEnter then w._scripts.OnEnter(w) end
+	end
+	-- the purchases panel shows the real result
+	ns.UI.Show()
+	ns.UI.Update()
+	local found = false
+	for i = 1, 5 do
+		local l = ns.UI.logLines[i]
+		if l:IsShown() and (l.cells.note:GetText() or ""):find("DE'd", 1, true) then found = true end
+	end
+	check(found, "purchases panel marks it disenchanted, with the real profit")
+	ns.D.Hide()
+	eq(Mock.bindings.N, nil, "the key goes with the window")
+end)
+
+scenario("disenchants from anywhere are recorded", function()
+	local ns = boughtSome()
+	local bag, slot = Mock.give(1006)
+	Mock.deResults[1006] = { [G_ASTRAL_ID] = 2 }
+	-- from the spellbook: cast, then click the item - the window is not even open
+	CastSpellByName("Disenchant")
+	C_Container.UseContainerItem(bag, slot)
+	Mock.advance(2)
+	eq(#ns.db.des, 1, "recorded")
+	eq(ns.db.des[1].id, 1006, "the item found by its lock")
+	eq(ns.db.des[1].paid, 600, "and its purchase")
+	eq(ns.db.des[1].out[G_ASTRAL_ID], 2, "what it gave")
+	-- the button pointed at one item, but the cast went on another: the lock decides
+	local bx, sx = Mock.give(1001)
+	local by, sy = Mock.give(1006)
+	Mock.deResults[1001] = { [SOUL_ID] = 2 }
+	ns.D.clicked = { item = { bag = bx, slot = sx, id = 1001 }, t = GetTime() }
+	CastSpellByName("Disenchant")
+	C_Container.UseContainerItem(by, sy)
+	Mock.advance(2)
+	eq(ns.db.des[2].id, 1006, "the locked item is the one recorded")
+	table.remove(ns.db.des, 2)
+	Mock.bags[bx][sx] = nil
+	-- the loot window before the success message
+	Mock.lootFirst = true
+	local b2, s2 = Mock.give(1001)
+	Mock.deResults[1001] = { [SOUL_ID] = 1 }
+	CastSpellByName("Disenchant")
+	C_Container.UseContainerItem(b2, s2)
+	Mock.advance(2)
+	eq(#ns.db.des, 2, "loot first: recorded")
+	eq(ns.db.des[2].out[SOUL_ID], 1, "with its loot")
+	-- no loot window at all: the chat line is enough
+	Mock.lootFirst = false
+	Mock.noLootWindow = true
+	local b3, s3 = Mock.give(1001)
+	CastSpellByName("Disenchant")
+	C_Container.UseContainerItem(b3, s3)
+	Mock.advance(8)
+	eq(#ns.db.des, 3, "chat only: recorded")
+	eq(ns.db.des[3].out[SOUL_ID], 1, "from the chat line")
+	-- other loot right after is not taken for a disenchant
+	Mock.noLootWindow = false
+	Mock.loot = { { id = 2589, qty = 3 } } -- linen cloth from a corpse
+	Mock.fire("LOOT_READY", true)
+	eq(#ns.db.des, 3, "corpse loot ignored")
+	Mock.loot = {}
+end)
+
+scenario("disenchant window: keep, soulbound, skill, salvager, combat", function()
+	local ns = boughtSome()
+	Mock.give(1001)
+	Mock.give(1006, { bound = true })
+	Mock.give(1003) -- a blue, ilvl 33: needs Enchanting 75
+	ns.D.Show()
+	eq(#ns.D.items, 2, "the soulbound one is left out")
+	DESniperDEFrame.bound:SetChecked(true)
+	DESniperDEFrame.bound:GetScript("OnClick")(DESniperDEFrame.bound)
+	eq(#ns.D.items, 3, "unless you ask for it")
+	-- keep: right-click on its row
+	local it
+	for _, x in ipairs(ns.D.items) do if x.id == 1003 then it = x end end
+	local rowScript
+	-- find a list row showing the blue
+	for _, w in ipairs(Mock.widgets()) do
+		if w.item == it and w._scripts.OnClick then rowScript = w end
+	end
+	check(rowScript ~= nil, "the blue has a row")
+	rowScript._scripts.OnClick(rowScript, "RightButton")
+	check(ns.db.keep[1003], "right-click keeps it")
+	eq(#ns.D.items, 2, "and it is gone from the list")
+	ns.Slash("unkeep 1003")
+	eq(#ns.D.items, 3, "/des unkeep brings it back")
+	-- skill too low for the blue
+	Mock.skill = 60
+	ns.D.Refresh()
+	local blue
+	for _, x in ipairs(ns.D.items) do if x.id == 1003 then blue = x end end
+	check(blue.tooLow, "needs 75, has 60")
+	eq(ns.D.items[#ns.D.items].id, 1003, "listed last")
+	check(ns.D.next.id ~= 1003, "never next by itself")
+	-- left-click picks
+	for _, w in ipairs(Mock.widgets()) do
+		if w.item == ns.D.items[2] and w._scripts.OnClick then rowScript = w end
+	end
+	local picked = ns.D.items[2]
+	rowScript._scripts.OnClick(rowScript, "LeftButton")
+	check(ns.D.next and ns.D.next.bag == picked.bag and ns.D.next.slot == picked.slot, "left-click: this one next")
+	-- the Salvager: a buff with its name
+	Mock.buffs = { { name = "Arcane Salvager" } }
+	Mock.deResults[picked.id] = { [SOUL_ID] = 3 }
+	DESniperDisenchantButton:Click()
+	Mock.advance(2)
+	eq(ns.db.des[#ns.db.des].salv, true, "disenchanted at the Salvager")
+	Mock.buffs = {}
+	-- combat: the button waits
+	Mock.combat = true
+	ns.D.Refresh()
+	check(ns.D.buttonStale, "attributes wait for the end of combat")
+	ns.D.Hide()
+	check(DESniperDEFrame:IsShown(), "and the window stays")
+	Mock.combat = false
+	Mock.fire("PLAYER_REGEN_ENABLED")
+	check(not ns.D.buttonStale, "applied after combat")
+	check(not DESniperDEFrame:IsShown(), "closed after combat")
+end)
+
+scenario("statistics from real disenchants", function()
+	local ns = boughtSome()
+	Mock.give(1001)
+	Mock.give(1001)
+	Mock.give(1006)
+	Mock.deResults[1001] = { [SOUL_ID] = 2 }               -- 8s each, after the cut 7s 60c
+	Mock.deResults[1006] = { [SOUL_ID] = 1, [L_GLIM_ID] = 1 } -- 4s + 40s, after the cut 41s 80c
+	ns.D.Show()
+	for _ = 1, 3 do
+		DESniperDisenchantButton:Click()
+		Mock.advance(2)
+	end
+	eq(#ns.db.des, 3, "three disenchants")
+	local r = ns.Stats.Compute("all")
+	eq(r.bought.n, 3, "three bought")
+	eq(r.bought.paid, 1500, "for 15s")
+	eq(r.done.n, 3, "all three disenchanted")
+	eq(r.done.paid, 1500, "paid 15s")
+	eq(r.done.now, 760 + 760 + 4180, "worth after the cut")
+	eq(r.stock.n, 0, "nothing waiting")
+	local k = r.kinds["2:armor:26"]
+	check(k ~= nil, "one kind: green armor 26-30")
+	eq(k and k.n, 3, "three of that kind")
+	eq(k and k.label, "Green armor 26-30", "labelled")
+	local soul = r.mats[SOUL_ID]
+	eq(soul and soul.got, 5, "five Soul Dust")
+	check(soul and math.abs(soul.exp - 3 * 0.75 * 1.5) < 0.001, "against 3.375 expected")
+	local lines = ns.Stats.Lines(r)
+	check(lines[3]:find("Real profit", 1, true), "real profit line")
+	-- the window
+	ns.Slash("stats")
+	check(DESniperStatsFrame:IsShown(), "/des stats opens it")
+	for _, b in ipairs(DESniperStatsFrame.periodButtons) do b:Click() end
+	ns.Stats.Update()
+	ns.Slash("stats chat")
+	local saw = false
+	for _, line in ipairs(Mock.printed) do if line:find("Bought and disenchanted", 1, true) then saw = true end end
+	check(saw, "/des stats chat prints the summary")
+	-- periods: a disenchant from 10 days ago is out of "7 days"
+	ns.db.des[1].t = time() - 10 * 86400
+	eq(ns.Stats.Compute("7d").done.n, 2, "7 days leaves it out")
+	eq(ns.Stats.Compute("all").done.n, 3, "all keeps it")
+	-- the Salvager is measured once there are disenchants with it
+	for i = 1, 40 do
+		ns.db.des[#ns.db.des + 1] = { t = time(), id = 1001, q = 2, kind = "armor", ilvl = 28, bk = "2:armor:26",
+			out = { [SOUL_ID] = 2 }, mp = { [SOUL_ID] = 400 }, sc = ns.scope, salv = (i <= 30) or nil }
+	end
+	local r2 = ns.Stats.Compute("all")
+	eq(r2.salv.yes.n, 30, "thirty with the Salvager")
+	local salvLine
+	for _, l in ipairs(ns.Stats.Lines(r2)) do if l:find("Arcane Salvager", 1, true) then salvLine = l end end
+	check(salvLine and salvLine:find("from the Salvager", 1, true), "and a measured figure: " .. tostring(salvLine))
+end)
+
+scenario("minimap button", function()
+	world()
+	local ns = Mock.load(ADDON_DIR)
+	local b = DESniperMinimapButton
+	check(b ~= nil and b:IsShown(), "a button on the minimap")
+	b:GetScript("OnEnter")(b)
+	-- away from the auction house: the disenchant window
+	b:Click("LeftButton")
+	check(DESniperDEFrame and DESniperDEFrame:IsShown(), "left-click opens the disenchant window")
+	b:Click("LeftButton")
+	check(not DESniperDEFrame:IsShown(), "and closes it")
+	b:Click("RightButton")
+	check(DESniperStatsFrame and DESniperStatsFrame:IsShown(), "right-click: statistics")
+	b:Click("RightButton")
+	check(not DESniperStatsFrame:IsShown(), "closed again")
+	-- at the auction house: the sniper window
+	open(ns)
+	check(DESniperFrame:IsShown(), "opens by itself at the auction house")
+	b:Click("LeftButton")
+	check(not DESniperFrame:IsShown(), "left-click closes it")
+	b:Click("LeftButton")
+	check(DESniperFrame:IsShown(), "and opens it again")
+	b:Click("MiddleButton")
+	check(DESniperDEFrame:IsShown(), "middle-click: the disenchant window")
+	-- dragging moves it round the minimap
+	b:GetScript("OnDragStart")(b)
+	Mock.cursor = { 500, 500 } -- straight above the centre
+	Mock.advance(0.1)
+	b:GetScript("OnDragStop")(b)
+	check(math.abs(ns.db.minimapAngle - 90) < 0.01, "dragged to the top: " .. tostring(ns.db.minimapAngle))
+	Mock.cursor = { 500, 400 }
+	ns.Slash("minimap off")
+	check(not b:IsShown(), "/des minimap off hides it")
+	ns.Slash("minimap on")
+	check(b:IsShown(), "and on shows it")
+end)
+
+----------------------------------------------------------------------
+-- 0.8: fresher lists
+----------------------------------------------------------------------
+
+-- A realistic market: many items, pages of 50, a query a second.
+local function market(ns, n)
+	math.randomseed(7)
+	for i = 1, n do
+		local id = 20000 + i
+		Mock.item(id, { name = "Item " .. id, classID = 4, quality = 2, ilvl = 28, equipLoc = "INVTYPE_LEGS" })
+		Mock.auction(id, 700 + math.random(1, 900)) -- around the value: every page is read
+	end
+	Mock.AH.pageSize = 50
+	Mock.AH.latency, Mock.AH.cooldown = 0.5, 1.0
+end
+
+scenario("a scan's finds can be bought before it ends", function()
+	world()
+	local ns = start()
+	scan(ns) -- materials known from now on
+	market(ns, 400)
+	Mock.auction(1001, 300) -- a bargain: first on the first page
+	ns.StartScan()
+	Mock.advance(2)
+	check(ns.S.scanning, "the scan is still running")
+	check(ns.S.byKey["1001:0:0"] ~= nil, "the bargain is listed already")
+	local readyAt, endAt
+	for step = 1, 600 do
+		Mock.advance(0.1)
+		if not readyAt and ns.B.state == "ARMED" and ns.B.row and ns.B.row.id == 1001 then readyAt = step end
+		if not endAt and not ns.S.scanning then endAt = step end
+		if readyAt and endAt then break end
+	end
+	check(readyAt and endAt and readyAt < endAt, "READY before the scan ended: " .. tostring(readyAt) .. " < " .. tostring(endAt))
+	press(ns)
+	eq(Mock.calls("bid"), 1, "and bought")
+end)
+
+scenario("a full scan drops what it no longer sees", function()
+	world()
+	local ns = start()
+	local a = Mock.auction(1001, 400)
+	Mock.auction(1006, 500)
+	scan(ns)
+	eq(#ns.S.rows, 2, "two listed")
+	ns.B.Skip() -- nothing busy with 1001
+	Mock.advance(1)
+	Mock.removeAuction(a) -- sold to someone else
+	ns.StartScan()
+	Mock.advance(20)
+	check(ns.S.byKey["1001:0:0"] == nil, "the sold item is gone from the list")
+	-- a scan that could not read everything drops nothing
+	local b = Mock.auction(1002, 450)
+	ns.StartScan()
+	Mock.advance(20)
+	check(ns.S.byKey["1002:0:0"] ~= nil, "listed")
+	Mock.removeAuction(b)
+	Mock.AH.failBrowse = true
+	ns.StartScan()
+	Mock.advance(30)
+	Mock.AH.failBrowse = false
+	check(ns.S.byKey["1002:0:0"] ~= nil, "kept: that scan did not get to read it")
+end)
+
+scenario("paging stops early when pages come back as the whole list", function()
+	world()
+	local ns = start()
+	Mock.AH.moreAsUpdated = true
+	Mock.auction(1001, 300)
+	Mock.auction(1006, 310)
+	Mock.auction(1002, 320)
+	Mock.auction(1003, 330) -- a page of 3, then a fourth cheap one
+	for i = 1, 12 do
+		Mock.item(2000 + i, { name = "Expensive " .. i, classID = 4, quality = 2, ilvl = 28 })
+		Mock.auction(2000 + i, 50000 + i)
+	end
+	scan(ns)
+	eq(Mock.calls("more"), 1, "one more page, then it stopped")
+	check(ns.S.byKey["1003:0:0"] ~= nil, "the item on the second page was read")
+end)
+
+scenario("new items are found while you keep buying", function()
+	world()
+	local ns = Mock.load(ADDON_DIR)
+	ns.db.auto, ns.db.autoSecs, ns.db.fullSecs = true, 20, 60
+	for i = 1, 60 do Mock.auction(1001, 300 + i) end -- plenty to buy
+	open(ns)
+	Mock.advance(30)
+	eq(ns.B.state, "ARMED", "buying")
+	Mock.auction(1006, 200) -- new, and better
+	local found
+	for step = 1, 600 do
+		Mock.advance(0.1)
+		if step % 20 == 0 then ns.B.Press() end
+		if not found and ns.S.byKey["1006:0:0"] then found = step / 10 end
+	end
+	check(found ~= nil and found <= 90, "found within the full-scan interval: " .. tostring(found))
+	check(Mock.calls("bid") >= 25, "while buying at the same pace: " .. Mock.calls("bid"))
+	eq(Mock.AH.violations, 0, "throttle respected")
+end)
+
+scenario("quick checks cover the whole list", function()
+	world()
+	local ns = Mock.load(ADDON_DIR)
+	ns.db.auto, ns.db.autoSecs, ns.db.fullSecs = true, 15, 600
+	ns.db.minMargin = 400 -- almost everything is a near miss: a long greyed list
+	open(ns)
+	Mock.advance(0.2)
+	market(ns, 0)
+	for i = 1, 120 do
+		local id = 4000 + i
+		Mock.item(id, { name = "Near " .. i, classID = 4, quality = 2, ilvl = 28, equipLoc = "INVTYPE_LEGS" })
+		Mock.auction(id, 500 + i)
+	end
+	Mock.advance(60)
+	check(#ns.S.rows >= 100, "a long list: " .. #ns.S.rows)
+	local keys = Mock.calls("keys")
+	Mock.advance(20)
+	check(Mock.calls("keys") - keys >= 3, "one quick check, in batches of 50: " .. (Mock.calls("keys") - keys))
+	-- a greyed row far down the list drops under the limit: it is noticed
+	ns.db.minMargin = 25
+	ns.ApplyLimits()
+	Mock.auction(4120, 100)
+	Mock.advance(20)
+	local r = ns.S.byKey["4120:0:0"]
+	check(r and r.alive and r.shownPrice == 100, "row 120 refreshed by the quick check")
+end)
+
+scenario("opening the auction house: listings first, materials after", function()
+	world()
+	local ns = start()
+	scan(ns) -- the materials were looked up on an earlier visit
+	Mock.fire("AUCTION_HOUSE_CLOSED")
+	Mock.advance(1)
+	for _, m in pairs(ns.sdb.mats) do m.checked, m.t = time() - 7200, time() - 7200 end
+	Mock.auction(1001, 400)
+	ns.db.auto = true
+	local first = #Mock.AH.log + 1
+	open(ns)
+	Mock.advance(8)
+	eq(Mock.AH.log[first] and Mock.AH.log[first].kind, "browse", "the first query reads listings")
+	eq(ns.B.state, "ARMED", "READY within seconds")
+	-- its materials were re-priced as soon as it was armed, so the press buys
+	check(#ns.StaleMats(ns.MatsNeeded({ ns.B.row }), ns.db.matSecs) == 0, "its materials are fresh already")
+	press(ns)
+	eq(Mock.calls("bid"), 1, "the first press buys")
+	-- first use ever: all materials first, as before
+	world()
+	ns = Mock.load(ADDON_DIR)
+	open(ns)
+	first = #Mock.AH.log + 1
+	ns.StartScan()
+	Mock.advance(0.1)
+	eq(Mock.AH.log[first] and Mock.AH.log[first].kind, "search", "with nothing known, materials come first")
+end)
+
+scenario("presses are not lost to material re-pricing", function()
+	world()
+	local ns = Mock.load(ADDON_DIR)
+	ns.db.auto, ns.db.autoSecs = true, 30
+	for i = 1, 400 do Mock.auction(1001, 300 + i) end
+	open(ns)
+	Mock.advance(30)
+	local lost = 0
+	local orig = ns.Notice
+	ns.Notice = function(text, sec)
+		if text and text:find("Re%-pricing") then lost = lost + 1 end
+		return orig(text, sec)
+	end
+	local bids = Mock.calls("bid")
+	for step = 1, 3000 do
+		Mock.advance(0.1)
+		if step % 20 == 0 then ns.B.Press() end
+	end
+	eq(lost, 0, "no press spent on re-pricing in 5 minutes")
+	eq(Mock.calls("bid") - bids, 150, "every press bought")
+	check(ns.MatsAge(ns.MatsNeeded({ ns.B.row })) < ns.db.matSecs, "and the prices stayed fresh")
+end)
+
+scenario("a READY listing sold to someone else is noticed", function()
+	world()
+	local ns = Mock.load(ADDON_DIR)
+	ns.db.auto, ns.db.autoSecs, ns.db.matSecs = true, 20, 9999
+	local first = Mock.auction(1001, 400)
+	Mock.auction(1001, 450)
+	open(ns)
+	Mock.advance(30)
+	eq(ns.B.listing and ns.B.listing.price, 400, "READY at 4s")
+	Mock.removeAuction(first)
+	Mock.advance(25) -- a quick check (and the 20 s re-read) in between
+	eq(ns.B.state, "ARMED", "still READY")
+	eq(ns.B.listing and ns.B.listing.price, 450, "on the listing that is really there")
+	press(ns)
+	eq(ns.S.session.count, 1, "the first press buys")
+end)
+
+scenario("a READY item is re-read in the background without leaving READY", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 400)
+	scan(ns)
+	eq(ns.B.state, "ARMED", "armed")
+	local searches = Mock.calls("search")
+	Mock.advance(21)
+	check(Mock.calls("search") > searches, "re-read after 20 s")
+	eq(ns.B.state, "ARMED", "and stayed READY throughout")
+	-- a press while that re-read is out still buys
+	ns.B.row.verifiedAt = GetTime() - 30
+	Mock.advance(0.1)
+	ns.B.Press()
+	Mock.advance(1)
+	eq(Mock.calls("bid"), 1, "bought")
+	-- old listings are not reused: moving back to an item reads it again
+	Mock.auction(1006, 500)
+	Mock.auction(1006, 520)
+	ns.StartScan()
+	Mock.advance(20)
+	local r = ns.S.byKey["1006:0:0"]
+	r.listings = { { id = 1, price = 1, qty = 1 } }
+	r.verifiedAt = GetTime() - 60
+	local s0 = Mock.calls("search")
+	ns.B.Target(r)
+	eq(ns.B.state, "SEARCHING", "listings a minute old are read again")
+	Mock.advance(2)
+	eq(ns.B.listing and ns.B.listing.price, 500, "and the live price is used")
+end)
+
+scenario("timing line", function()
+	world()
+	local ns = Mock.load(ADDON_DIR)
+	ns.db.auto, ns.db.autoSecs = true, 15
+	Mock.auction(1001, 900)
+	open(ns)
+	Mock.advance(60)
+	local text = ns.TimingText() or ""
+	check(text:find("queries", 1, true), "query speed: " .. text)
+	check(text:find("quick check", 1, true), "quick checks: " .. text)
+	check(text:find("full scan", 1, true), "full scans: " .. text)
+	ns.UI.Update()
+	check((DESniperFrame.hint:GetText() or ""):find("queries", 1, true), "shown at the bottom of the window")
+	ns.Slash("timing")
+	local saw = false
+	for _, line in ipairs(Mock.printed) do if line:find("quick checks: working", 1, true) then saw = true end end
+	check(saw, "/des timing says quick checks work")
+	-- a client without them
+	world()
+	ns = Mock.load(ADDON_DIR)
+	ns.db.auto = true
+	C_AuctionHouse.SearchForItemKeys = nil
+	Mock.auction(1001, 900)
+	open(ns)
+	Mock.advance(120)
+	check((ns.TimingText() or ""):find("not supported", 1, true), "says so when quick checks do not work")
+end)
+
+scenario("a press puts its own materials first", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 400)
+	scan(ns)
+	eq(ns.B.state, "ARMED", "armed")
+	-- a pass for other materials is running; this item's are out of date
+	ns.StartMats({ 10940, 10978, 11138 })
+	for _, id in ipairs(ns.MatsNeeded({ ns.B.row })) do
+		local m = ns.sdb.mats[id]
+		if m then m.checked, m.t = time() - 999, time() - 999 end
+	end
+	local left = ns.MatPass.left
+	ns.B.Press()
+	check(ns.NoticeText():find("this item's materials", 1, true), "says why this press waits")
+	check(ns.MatPass.left > left, "its materials joined the running pass")
+	local firstQueued = ns.Q.list[1]
+	check(firstQueued and firstQueued.kind == "mat", "at the front")
+	Mock.advance(6)
+	press(ns)
+	eq(Mock.calls("bid"), 1, "and the next press buys")
+end)
+
+io.write(string.format("%d checks passed, %d failed\n", passed, failed))
+TEST_FAILED = failed

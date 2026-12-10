@@ -1,0 +1,295 @@
+DE Sniper 0.8.0 - for WoW Forever (client 1.60.1)
+
+Finds auction house gear that is worth more disenchanted than it costs, and
+buys it one key press at a time, inside the margin you set.
+
+INSTALL
+  Replace the DESniper folder in your AddOns folder (the one that holds your
+  other Forever addons) and /reload. Your settings are kept.
+
+MINIMAP BUTTON
+  The disenchant icon on the edge of the minimap opens everything:
+    Left-click     the sniper window at the auction house, the disenchant
+                   window anywhere else
+    Shift-click    the disenchant window (middle-click too)
+    Right-click    the profit statistics
+  Drag it around the minimap to move it. /des minimap hides or shows it.
+  The windows come to the front when opened or clicked, so they can overlap.
+
+THE WINDOW
+  Scan            reads the whole auction house now (Shift-click also
+                  re-prices the materials)
+  Buy             buys the item shown as READY. One press buys one item.
+                  When nothing is ready it rescans, or says why it did nothing.
+  Accept / Skip   Accept buys a greyed row you clicked; Skip passes on the
+                  current item. See "Confirmations".
+  Min margin %    smallest expected profit as a percentage of the price, after
+                  the AH cut. 10 means a 10s item must be worth at least 11s.
+  Min profit      smallest expected profit per item, e.g. 1s, 50c, 1g 20s
+  Auto refresh    keep looking by itself, every N seconds (see below)
+  Arcane Salvager value items as if you disenchant at an Arcane Salvager,
+                  with your own guess of its bonus (see below)
+  Purchases       show or hide the latest purchases under the list
+  Disenchant      the disenchant window (see below)
+  Statistics      profit from what your disenchants really gave (see below)
+
+  Changing Min margin or Min profit takes effect at once: greyed rows that
+  now pass become candidates, without a rescan.
+
+  /des key F      binds Buy to F while the window is open (any key name works,
+                  for example MOUSEWHEELDOWN). Or use a macro:
+                      /click DESniperBuyButton
+                  DESniperSkipButton and DESniperAcceptButton work the same way.
+
+THE LIST
+  Click a column header to sort by it; click again to reverse. Items you can
+  buy always stay on top, and buying always takes the first one.
+
+  The order is kept up to date while you buy. After every purchase the item
+  you bought shows the price of its next listing and the list is sorted
+  again, so if that next listing is dearer, whatever is now more profitable
+  moves up and is bought next. The same happens when a live check or a
+  quick check finds a price different from the one listed.
+
+  Change      how the price compares with the last one you paid for an item
+              of the same kind (same disenchant results) within the hour.
+              The Price column and the READY line take the same colour:
+                pale yellow   up, under 1%
+                orange        up 1-5%
+                red           up 5% or more
+                green         cheaper
+              The highlight on the item up for purchase turns orange or red
+              too. It is a warning only: it does not stop buying while the
+              item still meets your limits.
+
+  Status
+    candidate          under your margin by its listed price, not yet checked
+                       against the live listings
+    ready (x3)         a live listing passes; x3 = three copies do
+    below margin       worth more than it costs, but by less than Min margin.
+                       Greyed, never bought by the Buy key.
+    profit too small   passes the margin, but the profit is under Min profit
+    check item, price jump    only with confirmations on, see "Confirmations"
+
+  Bought, sold and skipped items leave the list. Closing the auction house
+  empties it.
+
+  Left-click a row     check it now and make it the next purchase (one
+                       purchase; after it the list order decides again). If
+                       it is below your margin the addon says so, and
+                       Accept buys that one listing anyway.
+  Right-click a row    always ignore that item (/des unignore <id> to undo)
+  Hover                materials, chances, value, margin, and why not bought
+
+LATEST PURCHASES
+  Under the list: the last purchases, newest first, with the time, what you
+  paid, the expected disenchant value and profit, and "vs last" - the
+  difference from the purchase of the same kind just before it, coloured like
+  the Change column. Scroll it with the mouse wheel; hover a line for the
+  item. "by hand" marks a purchase you accepted over your limits, "Salv."
+  one valued with the Arcane Salvager counted, "DE'd +5s" one you have
+  disenchanted, with its real profit at today's material prices.
+
+  Every purchase also keeps the material prices of the moment. Hover a line
+  to see them next to today's; /des log prints them too. The Purchases button (or
+  /des panel) hides it. /des log prints more of it in chat.
+
+ARCANE SALVAGER
+  Tick it to see (and buy from) the list as if you disenchant at an Arcane
+  Salvager. Nobody has published how much it adds - the tooltip only says
+  "more efficient disenchanting" - so the % next to it is your own guess,
+  10 to start with. Set it to what you see in your bags.
+  * It is applied to the dust and essence from green items only. Players
+    report no bonus where the result is one guaranteed item, which is the
+    shard from a blue or the shards from epics, so those are not changed.
+  * Values that include it show in light blue. An item that passes your
+    limits only because of it says "Salv." in its Status, and the READY line
+    says so too. Hovering a row shows the value without it.
+  * While ticked, buying uses these values. Untick it when you will not be
+    disenchanting at a Salvager.
+  /des salvager on|off, /des salvager 15 (sets the % and turns it on)
+
+DISENCHANT WINDOW (replaces Disenchantry)
+  Open it with the Disenchant button or /des de. It lists what in your bags
+  can be disenchanted: what you bought with DE Sniper first (with the price
+  you paid, oldest purchase first), the most profitable first, then the rest.
+  * Press N (or click Disenchant) to disenchant the item shown at the top.
+    /des dekey F changes the key; the key only exists while the window is
+    open. Autoloot makes it one press per item.
+  * Left-click a row to do that one next. Right-click to keep an item: it is
+    never offered again (/des keep lists them, /des unkeep <item> undoes it).
+  * Soulbound items are left out unless you tick "Soulbound items too".
+  * Items above your Enchanting skill go to the bottom and are skipped.
+  * "At an Arcane Salvager": tick it while you disenchant at one. It ticks
+    itself while you have a buff with "Salvager" in its name.
+  Items you buy arrive in your mailbox first; take them out to see them here.
+
+  Every disenchant is recorded with what it gave - from this window, the
+  spellbook, a macro or another addon. Each record keeps the material prices
+  of that moment and is tied to the purchase it came from (the oldest one of
+  that item not disenchanted yet). The window shows the last five, with what
+  they are worth now and the real profit.
+
+STATISTICS
+  Open with the Statistics button or /des stats. Today, 7 days, 30 days or
+  all. It shows:
+  * Bought: how many, what you paid, what the addon expected them to be worth.
+  * Bought and disenchanted: what you paid for those, and what the materials
+    they really gave are worth - at today's prices and at the prices of the
+    day - and the real profit next to what the addon expected.
+  * Materials against the averages: whether your disenchants gave more or
+    less than the tables the addon values items with. A few dozen
+    disenchants are mostly luck; over hundreds, a kind or a material that
+    stays far off means the table is wrong for WoW Forever.
+  * Waiting to be disenchanted: bought in the last 30 days, not done yet.
+  * By kind of item and by material: the same, broken down.
+  * Arcane Salvager: once 30 or more green disenchants are marked as done at
+    a Salvager, it compares their dust and essence with the ones done without
+    it - your measured bonus, to put into the Salvager % box.
+  Worth is the lowest AH price after the 5% cut. Deposits and the undercut
+  you may need to sell are not counted, and prices are as old as your last
+  visit to the auction house (the bottom line says how old).
+  /des stats chat prints the summary in chat.
+
+TIMING
+  The bottom line of the window shows how fast this auction house answers:
+  the average query time, how long a quick check of how many items takes
+  and how often, how long the last full scan took and over how many pages,
+  and timeouts if any. If quick checks do not work on this client it says
+  so. /des timing prints the details per kind of query.
+
+SHARING THE AUCTION HOUSE
+  The auction house answers one query at a time, with a limit on how fast,
+  and Blizzard's window shows the results of whatever was queried last -
+  yours or the addon's. So DE Sniper gives way:
+  * Closing its window (the X) stops everything at once: no scan, no
+    material re-pricing, not a single query until you open it again. The
+    list is kept; opening the window again checks the best item live.
+    Closing the auction house clears everything.
+  * When you search yourself (Blizzard's window, Auctionator, another
+    addon), DE Sniper pauses: a scan that was paging through results is
+    dropped, and nothing is sent until 10 seconds after the last search.
+    The status line counts it down. Pressing Buy, clicking a row, Accept,
+    Skip or Scan goes on at once.
+  * After the auction house opens, auto refresh waits 4 seconds before its
+    first scan, and longer while the auction house loads your favorites.
+  If another addon keeps searching on its own (a second sniper, say), DE
+  Sniper stays paused while it does.
+
+AUTO REFRESH
+  With Auto refresh ticked the addon keeps looking while its window is open.
+  It never buys by itself: a sound plays and the item waits as READY.
+
+  Quick check, every N seconds (10 is the fastest; 10-15 keeps the list
+  closest to the auction house): it asks about everything on the list -
+  what is profitable, every greyed near miss - and the items in the index
+  (below), 50 per query, up to 150 items.
+  Full scan, every 2 minutes (/des full 120) whatever is on the list: items
+  never seen before only turn up this way. If quick checks do not work on
+  this client, full scans run at the quick check interval instead.
+
+  Scans write into the list as they go: a bargain on the first page is on
+  the list, and READY, seconds after the scan starts, not when it ends. An
+  item a full scan no longer sees (sold) leaves the list when it finishes.
+  The item you are on is never changed under you: if a scan or quick check
+  sees a different price for it (cheaper, or its listing was sold), it is
+  read again live in the background.
+
+  While you press Buy, scan work goes out in the short gap right after each
+  purchase, so the list keeps updating and your next press never waits
+  behind it.
+
+  The READY item is read live again every 20 seconds while it waits, and an
+  item's live listings older than 20 seconds are read again before they are
+  bought from. It stays READY during that re-read: the key keeps working.
+
+  The index: every item that turns up profitable is remembered per realm,
+  with a count (buying it counts double). The most frequent ones are what the
+  quick check asks about, so recurring bargains are found without reading the
+  whole auction house. /des hot shows it, /des hot clear empties it. Entries
+  not seen for 14 days drop out.
+
+  Note: the auction house Browse tab shows whatever was last queried, so with
+  auto refresh on it will keep showing the addon's queries.
+
+CONFIRMATIONS
+  Once a Min margin or Min profit is set, whatever meets it is simply
+  buyable with the Buy key: no questions.
+
+  Only while both are 0 does buying stop to ask (Accept or Skip) in two
+  cases, because then nothing else is holding it back:
+    * Price jump: the next listing costs more than 25% above the price the
+      list showed, or above what you last paid for that item. (/des jump 25)
+    * Too good to be true: 5 or more copies of one item are under your limit.
+      Accept trusts that item for good. (/des bulk 5, /des untrust <id>)
+
+  /des confirm always   ask in those two cases even with a minimum set
+  /des confirm never    never ask
+  /des confirm auto     the default described above
+
+  Without the second check, the only guard against an item that cannot be
+  disenchanted is the exclusion list below; right-click a row to ignore an
+  item for good if you meet one.
+
+  A greyed row you click yourself (below your margin) still needs Accept:
+  that is how you buy one listing that does not meet your minimum.
+
+NEVER CANDIDATES
+  Shirts, tabards, thrown weapons, and the wands that enchanters craft
+  (Lesser Magic Wand up to Dreambough, Eternal and Brilliant Wand).
+
+MATERIAL PRICES
+  Everything on the list is valued from material prices, so they are kept
+  current and cautious:
+
+  * Each material is valued at its lowest asking price right now, your own
+    listings included: that is the price you would have to undercut.
+    (/des depth 10 values it ten units into the market instead.)
+  * Nothing is bought on material prices older than 2 minutes
+    (/des matrefresh 120). They are looked up again before that - after 90
+    seconds, the READY item's materials first, and as soon as an item is
+    armed if its are due - so a press does not have to wait for them. Buy
+    only waits if they could not be looked up in time. When new prices mean
+    an item no longer passes, it drops off by itself.
+  * When you open the auction house the listings are read first, valued on
+    the prices kept from your last visit, and the materials the items found
+    depend on are looked up straight after. Only on first use (or with
+    Shift-click on Scan) are all materials priced before anything is read.
+  * The window's top line shows how old the prices are.
+  * With "conservative" on (default) a sudden rise is ignored: the lower of
+    today's price and the recent median is used.
+  * Drops under 1% chance are not counted (/des longshots on to count them).
+    That is the Nexus Crystal from level 56+ blues: one in 200, so the value
+    shown is what the shards alone bring.
+  * Three lesser essences count as one greater (/des convert off to disable).
+  * A material with no price counts as zero; affected values show a "?".
+
+  /des mats                       the prices in use and how old each is
+  /des price <material> 12s       fix a price by hand (... clear to undo)
+  /des cut 5                      AH cut on what you sell
+
+OTHER COMMANDS
+  /des                 show or hide the window
+  /des help            all commands
+  /des settings        current settings
+  /des margin 10, /des minprofit 1s, /des cap 50s, /des reserve 5g
+  /des auto on|off|30, /des full 120, /des sound on|off
+  /des near off        hide the greyed "below margin" rows
+  /des quality green|blue|epic on|off
+  /des stats           the statistics window (/des stats chat: in chat)
+  /des de              the disenchant window; /des dekey N sets its key
+  /des minimap         show or hide the minimap button
+  /des timing          how fast the auction house answers here
+  /des keep <item>     never offer it for disenchanting (/des unkeep undoes)
+  /des log             what was paid for each of the last 15 purchases,
+                       with the change on the one before (/des log 50)
+  /des panel on|off    the latest purchases under the list
+  /des debug           record a trace (saved in WTF/.../SavedVariables/DESniper.lua)
+
+GOOD TO KNOW
+  * Disenchanting is random. The value shown is the long-run average, so a
+    single item can come out worse; the margin applies to the average.
+  * Values are after the 5% AH cut. An addon that shows value with no fee
+    will show a slightly higher value and margin for the same item.
+  * The game allows one purchase per key press or click, and limits how fast
+    the auction house can be queried. The addon waits for both.

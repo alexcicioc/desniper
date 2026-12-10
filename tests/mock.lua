@@ -1,0 +1,706 @@
+-- A small stand-in for the parts of the WoW client the addon touches:
+-- frames, events, timers, item info and an auction house with a throttle.
+
+local Mock = {}
+
+local clock = 1000
+local timers = {}
+local frames = {}
+Mock.printed = {}
+
+function GetTime() return clock end
+function time() return 1700000000 + math.floor(clock) end
+date = os.date
+function print(...)
+	local parts = {}
+	for i = 1, select("#", ...) do parts[#parts + 1] = tostring(select(i, ...)) end
+	Mock.printed[#Mock.printed + 1] = table.concat(parts, " ")
+end
+
+local function after(delay, fn)
+	timers[#timers + 1] = { at = clock + delay, fn = fn, seq = #timers }
+end
+C_Timer = { After = function(d, fn) after(d, fn) end }
+
+----------------------------------------------------------------------
+-- Widgets
+----------------------------------------------------------------------
+
+local KNOWN_EVENTS = {
+	ADDON_LOADED = true, AUCTION_HOUSE_SHOW = true, AUCTION_HOUSE_CLOSED = true,
+	AUCTION_HOUSE_BROWSE_RESULTS_UPDATED = true, AUCTION_HOUSE_BROWSE_RESULTS_ADDED = true,
+	AUCTION_HOUSE_BROWSE_FAILURE = true, ITEM_SEARCH_RESULTS_UPDATED = true,
+	COMMODITY_SEARCH_RESULTS_UPDATED = true, AUCTION_HOUSE_THROTTLED_SYSTEM_READY = true,
+	AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED = true, AUCTION_HOUSE_PURCHASE_COMPLETED = true,
+	AUCTION_HOUSE_SHOW_ERROR = true, GET_ITEM_INFO_RECEIVED = true, ITEM_DATA_LOAD_RESULT = true, ITEM_KEY_ITEM_INFO_RECEIVED = true,
+	UNIT_SPELLCAST_SENT = true, UNIT_SPELLCAST_START = true, UNIT_SPELLCAST_SUCCEEDED = true,
+	UNIT_SPELLCAST_FAILED = true, UNIT_SPELLCAST_INTERRUPTED = true, ITEM_LOCK_CHANGED = true,
+	LOOT_READY = true, LOOT_OPENED = true, CHAT_MSG_LOOT = true, BAG_UPDATE_DELAYED = true,
+	PLAYER_REGEN_ENABLED = true, SKILL_LINES_CHANGED = true, UNIT_AURA = true,
+}
+
+-- hooksecurefunc: the hook runs after the original. Mock.reset undoes them.
+local hooked = {}
+function hooksecurefunc(t, name, fn)
+	if type(t) ~= "table" then t, name, fn = _G, t, name end
+	local orig = t[name]
+	hooked[#hooked + 1] = { t = t, name = name, orig = orig }
+	t[name] = function(...)
+		local r = { orig(...) }
+		fn(...)
+		return unpack(r)
+	end
+end
+function Mock.unhook()
+	for i = #hooked, 1, -1 do
+		hooked[i].t[hooked[i].name] = hooked[i].orig
+	end
+	hooked = {}
+end
+
+local Methods = {}
+local WidgetMT = {}
+WidgetMT.__index = function(_, k)
+	local m = Methods[k]
+	if m then return m end
+	if type(k) == "string" and k:match("^%u") then return function() end end
+	return nil
+end
+
+local function NewWidget(kind, name)
+	local w = setmetatable({ _kind = kind, _scripts = {}, _events = {}, _shown = true, _enabled = true, _name = name }, WidgetMT)
+	frames[#frames + 1] = w
+	return w
+end
+Mock.NewWidget = NewWidget
+
+function Methods.SetScript(self, name, fn) self._scripts[name] = fn end
+function Methods.GetScript(self, name) return self._scripts[name] end
+function Methods.RegisterEvent(self, event)
+	if not KNOWN_EVENTS[event] then error("unknown event " .. tostring(event)) end
+	self._events[event] = true
+end
+function Methods.Show(self)
+	if not self._shown then
+		self._shown = true
+		if self._scripts.OnShow then self._scripts.OnShow(self) end
+	end
+end
+function Methods.Hide(self)
+	if self._shown then
+		self._shown = false
+		if self._scripts.OnHide then self._scripts.OnHide(self) end
+	end
+end
+function Methods.IsShown(self) return self._shown end
+function Methods.Enable(self) self._enabled = true end
+function Methods.Disable(self) self._enabled = false end
+function Methods.IsEnabled(self) return self._enabled end
+function Methods.SetText(self, t) self._text = t end
+function Methods.GetText(self) return self._text end
+function Methods.CreateFontString(self) return NewWidget("FontString") end
+function Methods.CreateTexture(self) return NewWidget("Texture") end
+function Methods.GetPoint(self) return "CENTER", nil, "CENTER", 0, 0 end
+function Methods.SetChecked(self, v) self._checked = v and true or false end
+function Methods.GetChecked(self) return self._checked end
+function Methods.HasFocus(self) return false end
+function Methods.HookScript(self, name, fn)
+	local old = self._scripts[name]
+	self._scripts[name] = function(...)
+		if old then old(...) end
+		fn(...)
+	end
+end
+function Methods.SetAttribute(self, k, v)
+	self._attr = self._attr or {}
+	self._attr[k] = v
+end
+function Methods.GetAttribute(self, k) return self._attr and self._attr[k] end
+function Methods.Click(self, button, down)
+	if not self._enabled then return end
+	if self._secure then
+		-- what SecureActionButtonTemplate does: the action, then the item target
+		if self._scripts.PreClick then self._scripts.PreClick(self, button or "LeftButton", down) end
+		Mock.secureAction(self)
+		if self._scripts.PostClick then self._scripts.PostClick(self, button or "LeftButton", down) end
+		return
+	end
+	if self._scripts.OnClick then
+		self._scripts.OnClick(self, button or "LeftButton", down)
+	end
+end
+
+function CreateFrame(kind, name, parent, template)
+	local w = NewWidget(kind, name)
+	if type(template) == "string" and template:find("SecureActionButtonTemplate", 1, true) then w._secure = true end
+	if name then _G[name] = w end
+	return w
+end
+
+UIParent = NewWidget("Frame", "UIParent")
+Minimap = NewWidget("Frame", "Minimap")
+function Minimap.GetCenter() return 500, 400 end
+Mock.cursor = { 500, 400 }
+function GetCursorPosition() return Mock.cursor[1], Mock.cursor[2] end
+GameTooltip = NewWidget("GameTooltip", "GameTooltip")
+SlashCmdList = {}
+Mock.bindings = {}
+local bindingOwner = {}
+function SetOverrideBindingClick(owner, priority, key, button)
+	Mock.bindings[key] = button
+	bindingOwner[key] = owner
+end
+function ClearOverrideBindings(owner)
+	for key, o in pairs(bindingOwner) do
+		if o == owner then
+			Mock.bindings[key] = nil
+			bindingOwner[key] = nil
+		end
+	end
+end
+Mock.combat = false
+function InCombatLockdown() return Mock.combat end
+LOOT_ITEM_SELF = "You receive loot: %s."
+LOOT_ITEM_SELF_MULTIPLE = "You receive loot: %sx%d."
+Mock.sounds = 0
+function PlaySound(id) Mock.sounds = Mock.sounds + 1 end
+SOUNDKIT = { READY_CHECK = 8960 }
+function IsShiftKeyDown() return false end
+function GetRealmName() return "TestRealm" end
+function UnitFactionGroup() return "Alliance" end
+
+local function fire(event, ...)
+	for i = 1, #frames do
+		local f = frames[i]
+		if f._events[event] and f._scripts.OnEvent then f._scripts.OnEvent(f, event, ...) end
+	end
+end
+Mock.fire = fire
+
+function Mock.widgets() return frames end
+
+function Mock.advance(seconds)
+	local steps = math.floor(seconds / 0.05 + 0.5)
+	for _ = 1, steps do
+		clock = clock + 0.05
+		-- run due timers in scheduling order
+		local due = {}
+		local rest = {}
+		for i = 1, #timers do
+			if timers[i].at <= clock + 1e-9 then due[#due + 1] = timers[i] else rest[#rest + 1] = timers[i] end
+		end
+		timers = rest
+		for i = 1, #due do due[i].fn() end
+		for i = 1, #frames do
+			local f = frames[i]
+			if f._scripts.OnUpdate then f._scripts.OnUpdate(f, 0.05) end
+		end
+	end
+end
+
+----------------------------------------------------------------------
+-- Enums
+----------------------------------------------------------------------
+
+Enum = {
+	AuctionHouseSortOrder = { Price = 0, Name = 1, Level = 2, Bid = 3, Buyout = 4, TimeRemaining = 5 },
+	AuctionHouseFilter = { UncommonQuality = 8, RareQuality = 9, EpicQuality = 10 },
+	AuctionHouseError = { NotEnoughMoney = 0, ItemNotFound = 4, IsBusy = 7, Unavailable = 8, DatabaseError = 10 },
+}
+local FILTER_QUALITY = { [8] = 2, [9] = 3, [10] = 4 }
+
+----------------------------------------------------------------------
+-- Items
+----------------------------------------------------------------------
+
+local Items = {}
+Mock.Items = Items
+
+function Mock.item(id, def)
+	def.cached = (def.cached ~= false)
+	Items[id] = def
+end
+
+C_Item = {}
+function C_Item.GetItemInfoInstant(id)
+	local it = Items[id]
+	if not it then return end
+	return id, "type", "subtype", it.equipLoc or "INVTYPE_CHEST", 134400, it.classID, 0
+end
+local function LinkOf(id)
+	local it = Items[id]
+	local color = ({ [2] = "ff1eff00", [3] = "ff0070dd", [4] = "ffa335ee" })[it and it.quality or 2] or "ffffffff"
+	return "|c" .. color .. "|Hitem:" .. id .. "::::::::|h[" .. ((it and it.name) or ("item " .. id)) .. "]|h|r"
+end
+Mock.LinkOf = LinkOf
+function C_Item.GetItemInfo(id)
+	if type(id) == "string" then id = tonumber(id:match("item:(%d+)")) end
+	local it = Items[id]
+	if not it or not it.cached then return end
+	return it.name, "|cff1eff00|Hitem:" .. id .. "|h[" .. it.name .. "]|h|r", it.quality, it.ilvl, 1, "type", "subtype", 1, it.equipLoc or "INVTYPE_CHEST", 134400, 10, it.classID, 0
+end
+function C_Item.GetItemQualityByID(id)
+	local it = Items[id]
+	if it and it.cached then return it.quality end
+end
+function C_Item.GetItemNameByID(id)
+	local it = Items[id]
+	if it and it.cached then return it.name end
+end
+function C_Item.RequestLoadItemDataByID(id)
+	local it = Items[id]
+	if not it then return end
+	after(0.15, function()
+		it.cached = true
+		fire("GET_ITEM_INFO_RECEIVED", id, true)
+	end)
+end
+
+----------------------------------------------------------------------
+-- Auction house
+----------------------------------------------------------------------
+
+local AH = {}
+Mock.AH = AH
+
+----------------------------------------------------------------------
+-- Bags, spells, loot: enough for disenchanting
+----------------------------------------------------------------------
+
+Mock.bags = {}     -- [bag][slot] = { itemID, isBound, isLocked }
+Mock.bagSize = { [0] = 16, [1] = 0, [2] = 0, [3] = 0, [4] = 0, [5] = 0 }
+Mock.loot = {}     -- { { id, qty } } in the open loot window
+Mock.deResults = {} -- [itemID] = { [matID] = qty } a disenchant of it gives
+Mock.buffs = {}
+Mock.skill = 300
+Mock.castTime = 1.5
+Mock.lootFirst = false -- true: the loot window opens before the cast reports success
+Mock.noLootWindow = false -- true: only the chat line tells what was looted
+Mock.casts = 0
+local castGUID = 0
+local targeting = nil
+
+function Mock.give(itemID, opts)
+	opts = opts or {}
+	for bag = 0, 5 do
+		Mock.bags[bag] = Mock.bags[bag] or {}
+		for slot = 1, Mock.bagSize[bag] or 0 do
+			if not Mock.bags[bag][slot] then
+				Mock.bags[bag][slot] = { itemID = itemID, isBound = opts.bound or false, isLocked = false }
+				return bag, slot
+			end
+		end
+	end
+	error("bags full")
+end
+
+function Mock.countItem(itemID)
+	local n = 0
+	for bag = 0, 5 do
+		for slot, it in pairs(Mock.bags[bag] or {}) do
+			if it.itemID == itemID then n = n + 1 end
+		end
+	end
+	return n
+end
+
+C_Container = {}
+function C_Container.GetContainerNumSlots(bag) return Mock.bagSize[bag] or 0 end
+function C_Container.GetContainerItemInfo(bag, slot)
+	local it = Mock.bags[bag] and Mock.bags[bag][slot]
+	if not it then return nil end
+	local def = Items[it.itemID] or {}
+	return {
+		iconFileID = 134400, stackCount = 1, isLocked = it.isLocked, quality = def.quality, isReadable = false,
+		hasLoot = false, hyperlink = LinkOf(it.itemID), isFiltered = false, hasNoValue = false,
+		itemID = it.itemID, isBound = it.isBound, itemName = def.name,
+	}
+end
+function C_Container.GetContainerItemLink(bag, slot)
+	local it = Mock.bags[bag] and Mock.bags[bag][slot]
+	return it and LinkOf(it.itemID)
+end
+
+C_Spell = {}
+function C_Spell.GetSpellName(id) if id == 13262 then return "Disenchant" end end
+C_SkillInfo = {}
+function C_SkillInfo.GetSkillLineInfoByID(id)
+	if id == 333 and Mock.skill then return { rank = Mock.skill, modifier = 0, maxRank = 300, name = "Enchanting" } end
+end
+C_UnitAuras = {}
+function C_UnitAuras.GetBuffDataByIndex(unit, i)
+	if unit == "player" then return Mock.buffs[i] end
+end
+
+function CastSpellByName(name)
+	if name == "Disenchant" then targeting = "Disenchant" end
+end
+function CastSpellByID(id)
+	if id == 13262 then targeting = "Disenchant" end
+end
+function SpellCanTargetItem() return targeting ~= nil end
+function SpellCanTargetItemID() return false end
+
+-- Disenchanting the item in bag/slot, the way the client reports it.
+local function StartDisenchant(bag, slot)
+	targeting = nil
+	local it = Mock.bags[bag] and Mock.bags[bag][slot]
+	if not it then return end
+	castGUID = castGUID + 1
+	local guid = "Cast-" .. castGUID
+	Mock.casts = Mock.casts + 1
+	local def = Items[it.itemID] or {}
+	fire("UNIT_SPELLCAST_SENT", "player", def.name or "", guid, 13262)
+	it.isLocked = true
+	fire("ITEM_LOCK_CHANGED", bag, slot)
+	fire("UNIT_SPELLCAST_START", "player", guid, 13262, 0)
+	after(Mock.castTime, function()
+		Mock.bags[bag][slot] = nil
+		local res = Mock.deResults[it.itemID] or {}
+		Mock.loot = {}
+		for id, qty in pairs(res) do Mock.loot[#Mock.loot + 1] = { id = id, qty = qty } end
+		table.sort(Mock.loot, function(a, b) return a.id < b.id end)
+		local function lootWindow()
+			if Mock.noLootWindow then return end
+			fire("LOOT_READY", true)
+			fire("LOOT_OPENED", true, false)
+		end
+		if Mock.lootFirst then lootWindow() end
+		fire("UNIT_SPELLCAST_SUCCEEDED", "player", guid, 13262, 0)
+		if not Mock.lootFirst then lootWindow() end
+		-- autoloot
+		for _, l in ipairs(Mock.loot) do
+			local name = Items[l.id] and Items[l.id].name or ("item " .. l.id)
+			local link = "|cffffffff|Hitem:" .. l.id .. "::::::::|h[" .. name .. "]|h|r"
+			if l.qty > 1 then
+				fire("CHAT_MSG_LOOT", string.format(LOOT_ITEM_SELF_MULTIPLE, link, l.qty))
+			else
+				fire("CHAT_MSG_LOOT", string.format(LOOT_ITEM_SELF, link))
+			end
+		end
+		Mock.loot = {}
+		fire("BAG_UPDATE_DELAYED")
+	end)
+end
+
+function C_Container.UseContainerItem(bag, slot)
+	if targeting == "Disenchant" then return StartDisenchant(bag, slot) end
+end
+
+function GetNumLootItems() return #Mock.loot end
+function GetLootSlotLink(i)
+	local l = Mock.loot[i]
+	return l and ("|cffffffff|Hitem:" .. l.id .. "::::::::|h[x]|h|r")
+end
+function GetLootSlotInfo(i)
+	local l = Mock.loot[i]
+	if l then return 134400, "x", l.qty, nil, 1, false, false, nil, true end
+end
+
+-- SecureActionButtonTemplate, the "spell" type with an item target.
+function Mock.secureAction(btn)
+	local a = btn._attr or {}
+	if a.type == "spell" and a.spell then
+		local id = tonumber(a.spell)
+		if id then CastSpellByID(id) else CastSpellByName(a.spell) end
+		if SpellCanTargetItem() and a["target-slot"] then
+			C_Container.UseContainerItem(a["target-bag"], a["target-slot"])
+		end
+	end
+end
+
+function Mock.reset()
+	Mock.unhook()
+	Mock.bags = {}
+	Mock.loot = {}
+	Mock.deResults = {}
+	Mock.buffs = {}
+	Mock.skill = 300
+	Mock.combat = false
+	Mock.lootFirst = false
+	Mock.noLootWindow = false
+	Mock.casts = 0
+	targeting = nil
+	bindingOwner = {}
+	_G.DESniperDEFrame, _G.DESniperDisenchantButton, _G.DESniperStatsFrame = nil, nil, nil
+	timers = {}
+	Mock.printed = {}
+	Mock.bindings = {}
+	Mock.sounds = 0
+	for k in pairs(Items) do Items[k] = nil end
+	-- keep UIParent / GameTooltip, forget the addon's own frames
+	frames = { UIParent, GameTooltip, Minimap }
+	_G.DESniperMinimapButton = nil
+	AH.auctions = {}      -- { id, itemID, level, suffix, buyout, qty, mine }
+	AH.commodities = {}   -- [itemID] = { { unitPrice, quantity }, ... }
+	AH.browseOverride = {} -- [keystring] = stale min price the browse reports
+	AH.noAnswer = {}      -- [itemID] = true: searches for it never answer
+	AH.keysSilent = false -- true: SearchForItemKeys never answers
+	C_AuctionHouse.SearchForItemKeys = AH.SearchForItemKeys
+	AH.nextId = 5000
+	AH.ready = true
+	AH.money = 100 * 10000
+	AH.pageSize = 3
+	AH.moreAsUpdated = false
+	AH.failBrowse = false
+	AH.latency = 0.2      -- seconds until a query is answered
+	AH.cooldown = 0.3     -- seconds until the next query may be sent
+	AH.log = {}           -- every server call, in order
+	AH.violations = 0     -- queries sent while throttled
+	AH.busyOnce = false
+	AH.browseAll, AH.browseLoaded = {}, 0
+	AH.itemResult, AH.commResult = {}, {}
+	DESniperDB = nil
+	_G.DESniperFrame, _G.DESniperBuyButton, _G.AuctionHouseFrame = nil, nil, nil
+	_G.DESniperAcceptButton, _G.DESniperSkipButton = nil, nil
+end
+
+local function keystr(k)
+	return string.format("%d:%d:%d", k.itemID, k.itemLevel or 0, k.itemSuffix or 0)
+end
+
+function Mock.auction(itemID, buyout, opts)
+	opts = opts or {}
+	AH.nextId = AH.nextId + 1
+	local a = { id = AH.nextId, itemID = itemID, level = opts.level or 0, suffix = opts.suffix or 0, buyout = buyout, qty = opts.qty or 1, mine = opts.mine, bidOnly = opts.bidOnly }
+	AH.auctions[#AH.auctions + 1] = a
+	return a.id
+end
+
+function Mock.removeAuction(id)
+	for i = #AH.auctions, 1, -1 do
+		if AH.auctions[i].id == id then table.remove(AH.auctions, i) end
+	end
+end
+
+function Mock.calls(kind)
+	local n = 0
+	for i = 1, #AH.log do if AH.log[i].kind == kind then n = n + 1 end end
+	return n
+end
+
+local function throttle(kind, detail)
+	AH.log[#AH.log + 1] = { kind = kind, detail = detail, at = clock }
+	if not AH.ready then AH.violations = AH.violations + 1 end
+	AH.ready = false
+	after(AH.cooldown or 0.3, function()
+		AH.ready = true
+		fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+	end)
+end
+
+C_AuctionHouse = {}
+
+function C_AuctionHouse.IsThrottledMessageSystemReady() return AH.ready end
+
+function C_AuctionHouse.MakeItemKey(itemID, itemLevel, itemSuffix)
+	return { itemID = itemID, itemLevel = itemLevel or 0, itemSuffix = itemSuffix or 0, battlePetSpeciesID = 0 }
+end
+
+function C_AuctionHouse.GetItemKeyInfo(key)
+	local it = Items[key.itemID]
+	if it and it.cached then return { itemID = key.itemID, itemName = it.name, quality = it.quality } end
+end
+
+function C_AuctionHouse.SendBrowseQuery(query)
+	throttle("browse", query)
+	local wantQuality = {}
+	for _, f in ipairs(query.filters or {}) do
+		if FILTER_QUALITY[f] then wantQuality[FILTER_QUALITY[f]] = true end
+	end
+	local wantClass = {}
+	for _, c in ipairs(query.itemClassFilters or {}) do wantClass[c.classID] = true end
+	local groups, order = {}, {}
+	for _, a in ipairs(AH.auctions) do
+		local it = Items[a.itemID]
+		if it and wantClass[it.classID] and wantQuality[it.quality] then
+			local key = C_AuctionHouse.MakeItemKey(a.itemID, a.level, a.suffix)
+			local ks = keystr(key)
+			local g = groups[ks]
+			if not g then
+				g = { itemKey = key, minPrice = math.huge, totalQuantity = 0, containsOwnerItem = false }
+				groups[ks] = g
+				order[#order + 1] = g
+			end
+			g.minPrice = math.min(g.minPrice, a.buyout)
+			g.totalQuantity = g.totalQuantity + a.qty
+		end
+	end
+	for ks, price in pairs(AH.browseOverride) do
+		if groups[ks] then groups[ks].minPrice = price end
+	end
+	table.sort(order, function(x, y) return x.minPrice < y.minPrice end)
+	AH.browseAll, AH.browseLoaded = order, 0
+	if AH.failBrowse then
+		after(AH.latency or 0.2, function() fire("AUCTION_HOUSE_BROWSE_FAILURE") end)
+		return
+	end
+	after(AH.latency or 0.2, function()
+		AH.browseLoaded = math.min(AH.pageSize, #AH.browseAll)
+		fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	end)
+end
+
+-- One query for a given list of item keys; answers like a browse.
+function AH.SearchForItemKeys(keys, sorts)
+	assert(type(keys) == "table" and type(sorts) == "table", "SearchForItemKeys needs keys and sorts")
+	throttle("keys", #keys)
+	if AH.keysSilent then return end
+	local want = {}
+	for _, k in ipairs(keys) do
+		assert(type(k) == "table" and k.itemID, "item key expected")
+		want[keystr(k)] = true
+	end
+	local groups, order = {}, {}
+	for _, a in ipairs(AH.auctions) do
+		local key = C_AuctionHouse.MakeItemKey(a.itemID, a.level, a.suffix)
+		local ks = keystr(key)
+		if want[ks] and not a.bidOnly then
+			local g = groups[ks]
+			if not g then
+				g = { itemKey = key, minPrice = math.huge, totalQuantity = 0, containsOwnerItem = false }
+				groups[ks] = g
+				order[#order + 1] = g
+			end
+			g.minPrice = math.min(g.minPrice, a.buyout)
+			g.totalQuantity = g.totalQuantity + a.qty
+		end
+	end
+	for ks, price in pairs(AH.browseOverride) do
+		if groups[ks] then groups[ks].minPrice = price end
+	end
+	table.sort(order, function(x, y) return x.minPrice < y.minPrice end)
+	AH.browseAll, AH.browseLoaded = order, 0
+	after(AH.latency or 0.2, function()
+		AH.browseLoaded = #AH.browseAll
+		fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	end)
+end
+C_AuctionHouse.SearchForItemKeys = AH.SearchForItemKeys
+
+function C_AuctionHouse.GetBrowseResults()
+	local out = {}
+	for i = 1, AH.browseLoaded do out[i] = AH.browseAll[i] end
+	return out
+end
+
+function C_AuctionHouse.HasFullBrowseResults()
+	return AH.browseLoaded >= #AH.browseAll
+end
+
+function C_AuctionHouse.RequestMoreBrowseResults()
+	throttle("more")
+	after(AH.latency or 0.2, function()
+		local added = {}
+		local to = math.min(AH.browseLoaded + AH.pageSize, #AH.browseAll)
+		for i = AH.browseLoaded + 1, to do added[#added + 1] = AH.browseAll[i] end
+		AH.browseLoaded = to
+		if AH.moreAsUpdated then
+			fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED") -- a client that reports the whole list again
+		else
+			fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", added)
+		end
+	end)
+end
+
+function C_AuctionHouse.SendSearchQuery(key, sorts, separateOwnerItems)
+	assert(type(key) == "table" and key.itemID, "SendSearchQuery needs an item key")
+	assert(type(sorts) == "table", "SendSearchQuery needs a sorts table")
+	throttle("search", key.itemID)
+	local id = key.itemID
+	if AH.noAnswer[id] then return end
+	if AH.commodities[id] then
+		after(AH.latency or 0.2, function()
+			local list = {}
+			for _, c in ipairs(AH.commodities[id]) do
+				list[#list + 1] = { itemID = id, unitPrice = c[1], quantity = c[2], numOwnerItems = c.own and c[2] or 0, auctionID = 0 }
+			end
+			table.sort(list, function(x, y) return x.unitPrice < y.unitPrice end)
+			AH.commResult[id] = list
+			fire("COMMODITY_SEARCH_RESULTS_UPDATED", id)
+		end)
+		return
+	end
+	local ks = keystr(key)
+	after(AH.latency or 0.2, function()
+		local list = {}
+		for _, a in ipairs(AH.auctions) do
+			if a.itemID == id and a.level == (key.itemLevel or 0) and a.suffix == (key.itemSuffix or 0) then
+				local it = Items[id]
+				list[#list + 1] = {
+					itemKey = key, auctionID = a.id, quantity = a.qty,
+					buyoutAmount = (not a.bidOnly) and a.buyout or nil,
+					minBid = a.buyout, containsOwnerItem = a.mine and true or false, containsAccountItem = false,
+					itemLink = "|cff1eff00|Hitem:" .. id .. "|h[" .. (it and it.name or "?") .. "]|h|r",
+				}
+			end
+		end
+		table.sort(list, function(x, y) return (x.buyoutAmount or x.minBid) < (y.buyoutAmount or y.minBid) end)
+		AH.itemResult[ks] = list
+		-- the event carries its own copy of the key
+		fire("ITEM_SEARCH_RESULTS_UPDATED", C_AuctionHouse.MakeItemKey(id, key.itemLevel, key.itemSuffix), nil)
+	end)
+end
+
+function C_AuctionHouse.GetNumItemSearchResults(key)
+	local list = AH.itemResult[keystr(key)]
+	return list and #list or 0
+end
+function C_AuctionHouse.GetItemSearchResultInfo(key, i)
+	local list = AH.itemResult[keystr(key)]
+	return list and list[i]
+end
+function C_AuctionHouse.HasFullItemSearchResults() return true end
+function C_AuctionHouse.GetNumCommoditySearchResults(id)
+	return AH.commResult[id] and #AH.commResult[id] or 0
+end
+function C_AuctionHouse.GetCommoditySearchResultInfo(id, i)
+	return AH.commResult[id] and AH.commResult[id][i]
+end
+
+function GetMoney() return AH.money end
+
+function C_AuctionHouse.PlaceBid(auctionID, amount)
+	assert(type(auctionID) == "number" and type(amount) == "number", "PlaceBid needs numbers")
+	AH.log[#AH.log + 1] = { kind = "bid", detail = auctionID, amount = amount, at = clock }
+	after(AH.latency or 0.2, function()
+		if AH.busyOnce then
+			AH.busyOnce = false
+			fire("AUCTION_HOUSE_SHOW_ERROR", 7)
+			return
+		end
+		for i, a in ipairs(AH.auctions) do
+			if a.id == auctionID then
+				if amount ~= a.buyout then fire("AUCTION_HOUSE_SHOW_ERROR", 2) return end
+				if AH.money < amount then fire("AUCTION_HOUSE_SHOW_ERROR", 0) return end
+				AH.money = AH.money - amount
+				a.qty = a.qty - 1
+				if a.qty <= 0 then table.remove(AH.auctions, i) end
+				fire("AUCTION_HOUSE_PURCHASE_COMPLETED", auctionID)
+				return
+			end
+		end
+		fire("AUCTION_HOUSE_SHOW_ERROR", 4)
+	end)
+end
+
+----------------------------------------------------------------------
+-- Loading the addon
+----------------------------------------------------------------------
+
+function Mock.load(dir)
+	local ns = {}
+	local files = {}
+	for line in io.lines(dir .. "/DESniper.toc") do
+		if line:match("%.lua%s*$") then files[#files + 1] = line:match("^%s*(.-)%s*$") end
+	end
+	for _, file in ipairs(files) do
+		local chunk, err = loadfile(dir .. "/" .. file)
+		if not chunk then error(err) end
+		chunk("DESniper", ns)
+	end
+	fire("ADDON_LOADED", "desniper") -- folder name, lower case on purpose
+	return ns
+end
+
+return Mock

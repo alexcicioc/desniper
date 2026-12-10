@@ -1,0 +1,2 @@
+# Lua 5.1 runtime for the tests (python3 tests/run.py)
+lupa>=2.0

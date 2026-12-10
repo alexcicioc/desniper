@@ -1,0 +1,13 @@
+## Interface: 16001
+## Title: DE Sniper
+## Notes: Finds auction house gear worth disenchanting and buys it one key press at a time, inside hard price limits.
+## Version: 0.8.0
+## SavedVariables: DESniperDB
+
+Data.lua
+Core.lua
+Kit.lua
+UI.lua
+Disenchant.lua
+Stats.lua
+Launcher.lua
