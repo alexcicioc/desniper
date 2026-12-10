@@ -19,6 +19,8 @@ and keeps track of what that really earned.
 - **Statistics**: real profit from what the disenchants gave against what
   was paid, per kind of item and per material, and a measured Arcane
   Salvager bonus.
+- **Item tooltips**: what any item disenchants into, each material with its
+  chance, quantity and price, and the expected value, like Disenchantry's.
 - **Minimap button** to open all of it.
 
 The in-game guide is [DESniper/README.txt](DESniper/README.txt).

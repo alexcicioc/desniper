@@ -10,7 +10,7 @@
 
 local ADDON, ns = ...
 
-ns.version = "0.8.0"
+ns.version = "0.9.0"
 
 local floor, min, max, abs = math.floor, math.min, math.max, math.abs
 
@@ -69,6 +69,7 @@ local defaults = {
 	statsPeriod = "7d",
 	minimap = true,        -- the button on the minimap
 	minimapAngle = 215,
+	tooltip = true,        -- what an item disenchants into, and for how much, on its tooltip
 	qualities = { [2] = true, [3] = true, [4] = false },
 }
 
@@ -2649,6 +2650,7 @@ local function PrintHelp()
 	print("  /des panel - show or hide the latest purchases under the list")
 	print("  /des de - the disenchant window; /des dekey N sets its key")
 	print("  /des minimap - show or hide the minimap button")
+	print("  /des tooltip on||off - what an item disenchants into, and for how much, on its tooltip")
 	print("  /des timing - how fast the auction house answers, quick checks and full scans")
 	print("  /des keep||unkeep <item> - never offer an item for disenchanting, or offer it again")
 	print("  /des stats - profit statistics from what your disenchants really gave (/des stats chat for a summary)")
@@ -2672,7 +2674,8 @@ local function PrintSettings()
 		db.matSecs, OnOff(db.longshots), OnOff(db.salvager), db.salvagerPct or 0))
 	print(string.format("  auto refresh %s (quick check every %d s, full scan at most every %d s), sound %s",
 		OnOff(db.auto), db.autoSecs, db.fullSecs, OnOff(db.sound)))
-	print(string.format("  confirmations %s (%s now)", db.confirm or "auto", ns.Confirming() and "asking" or "not asking"))
+	print(string.format("  confirmations %s (%s now), disenchant results on item tooltips %s",
+		db.confirm or "auto", ns.Confirming() and "asking" or "not asking", OnOff(db.tooltip)))
 end
 
 local QUALITY_WORD = { green = 2, uncommon = 2, blue = 3, rare = 3, epic = 4, purple = 4 }
@@ -2970,6 +2973,9 @@ function ns.Slash(msg)
 	elseif cmd == "minimap" then
 		setFlag("minimap", "Minimap button")
 		if ns.Launcher then ns.Launcher.Apply() end
+		return
+	elseif cmd == "tooltip" or cmd == "tooltips" then
+		setFlag("tooltip", "Disenchant results on item tooltips")
 		return
 	elseif cmd == "de" or cmd == "disenchant" then
 		if ns.D then ns.D.Toggle() end

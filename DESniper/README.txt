@@ -1,4 +1,4 @@
-DE Sniper 0.8.0 - for WoW Forever (client 1.60.1)
+DE Sniper 0.9.0 - for WoW Forever (client 1.60.1)
 
 Finds auction house gear that is worth more disenchanted than it costs, and
 buys it one key press at a time, inside the margin you set.
@@ -129,6 +129,28 @@ DISENCHANT WINDOW (replaces Disenchantry)
   of that moment and is tied to the purchase it came from (the oldest one of
   that item not disenchanted yet). The window shows the last five, with what
   they are worth now and the real profit.
+
+ITEM TOOLTIPS (like Disenchantry's)
+  Every item that can be disenchanted - in your bags, at the auction house,
+  in a chat link - shows what it disenchants into on its tooltip:
+
+    Possible materials (approximate chances)
+    [icon] Soul Dust                 1-2x 75% 6s 29c
+    [icon] Greater Astral Essence    1-2x 20% 29s 20c
+    [icon] Large Glimmering Shard       1x 5% 85s 86c
+
+    Expected disenchant value                 19s 12c
+
+  * Each price is one of that material, at the price the sniper uses (see
+    MATERIAL PRICES). "no price" means it has not been looked up yet: open
+    the auction house once.
+  * The expected value is the sniper's DE value for that item: after the 5%
+    AH cut, so a little lower than an addon with no fee shows. A greyed line
+    (the Nexus Crystal on level 56+ blues) is a long shot left out of it;
+    /des longshots on counts it. With the Arcane Salvager counted, the value
+    includes its bonus and the tooltip says so.
+  * The rows of the sniper and disenchant windows keep their own breakdown.
+  /des tooltip off hides it; /des tooltip on brings it back.
 
 STATISTICS
   Open with the Statistics button or /des stats. Today, 7 days, 30 days or
@@ -279,6 +301,7 @@ OTHER COMMANDS
   /des stats           the statistics window (/des stats chat: in chat)
   /des de              the disenchant window; /des dekey N sets its key
   /des minimap         show or hide the minimap button
+  /des tooltip on|off  what items disenchant into, on their tooltips
   /des timing          how fast the auction house answers here
   /des keep <item>     never offer it for disenchanting (/des unkeep undoes)
   /des log             what was paid for each of the last 15 purchases,

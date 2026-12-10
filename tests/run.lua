@@ -2219,5 +2219,244 @@ scenario("a press puts its own materials first", function()
 	eq(Mock.calls("bid"), 1, "and the next press buys")
 end)
 
+----------------------------------------------------------------------
+-- What an item disenchants into, on its tooltip
+----------------------------------------------------------------------
+
+local TIP_HEADER = "Possible materials (approximate chances)"
+local L_BRILLIANT, NEXUS = 14344, 20725
+
+-- Text as read: no icons, no colour codes.
+local function plain(s)
+	s = tostring(s or "")
+	s = s:gsub("|T.-|t ?", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+	return s
+end
+
+-- A tooltip's lines from the disenchant header on, as { left, right, line }.
+local function tipBlock(tip)
+	local lines = tip._lines or {}
+	for i = 1, #lines do
+		if lines[i].left == TIP_HEADER then
+			local out = { at = i }
+			for j = i + 1, #lines do
+				out[#out + 1] = { plain(lines[j].left), plain(lines[j].right), line = lines[j] }
+			end
+			return out
+		end
+	end
+	return nil
+end
+
+local function hover(id, tip)
+	tip = tip or GameTooltip
+	tip:SetOwner(UIParent, "ANCHOR_NONE")
+	tip:SetHyperlink(Mock.LinkOf(id))
+	return tipBlock(tip)
+end
+
+local function hasHeader(tip)
+	for _, l in ipairs(tip._lines or {}) do
+		if l.left == TIP_HEADER then return true end
+	end
+	return false
+end
+
+local function hasLine(tip, text)
+	for _, l in ipairs(tip._lines or {}) do
+		if l.left == text then return true end
+	end
+	return false
+end
+
+-- The world's material prices, without a scan (`skip`: ids left unpriced).
+local function priced(ns, skip)
+	local p = { [SOUL] = 400, [G_ASTRAL] = 1500, [L_ASTRAL] = 450, [L_GLIM] = 4000, [STRANGE] = 300, [S_GLIM] = 2500, [S_GLOW] = 6000 }
+	for id, price in pairs(p) do
+		if not (skip and skip[id]) then ns.StoreMatPrice(id, price) end
+	end
+end
+
+local function grey(c) return c and c[1] == 0.5 and c[2] == 0.5 and c[3] == 0.5 end
+
+scenario("item tooltips: what an item disenchants into, at the sniper's prices", function()
+	world()
+	local ns = Mock.load(ADDON_DIR)
+	eq(ns.TT.via, "processor", "hooked through the client's tooltip data")
+	eq(ns.db.tooltip, true, "on by default")
+	priced(ns)
+
+	local b = hover(1001) -- Bandit Cloak: green armor, item level 28
+	check(b ~= nil, "a green cloak gets the block")
+	if not b then return end
+	local lines = GameTooltip._lines
+	eq(lines[b.at - 1].left, " ", "a blank line before the header")
+	local hc = lines[b.at].lc
+	check(hc[1] == 0.6 and hc[2] == 0.78 and hc[3] == 1, "header in pale blue")
+	eq(b[1][1], "Soul Dust", "dust")
+	eq(b[1][2], "1-2x 75% 4s", "how many, how likely, and the price of one")
+	check(b[1].line.left:find("|T132000:0|t ", 1, true) == 1, "the material's icon before its name")
+	check(b[1].line.right:find("|cffffd100", 1, true) ~= nil, "the price in gold")
+	eq(b[2][1], "Greater Astral Essence", "essence")
+	eq(b[2][2], "1-2x 20% 15s", "essence line")
+	eq(b[3][1], "Large Glimmering Shard", "shard")
+	eq(b[3][2], "1x 5% 40s", "shard line")
+	eq(b[4][1], " ", "a blank line before the value")
+	eq(b[5][1], "Expected disenchant value", "value label")
+	eq(b[5][2], "10s 45c", "1100 a disenchant, less the 5% cut")
+	eq(b[5][2], ns.PlainMoney(ns.Value(2, "armor", 28)), "the same value the sniper uses")
+	eq(#b, 5, "nothing more")
+
+	-- a weapon: leans to essence, and a lesser is worth a third of a greater
+	b = hover(1002) -- Rusty Sword: green weapon, item level 22
+	eq(b and b[1][2], "4-6x 15% 3s", "dust on a weapon")
+	eq(b and b[2][1], "Lesser Astral Essence", "essence on a weapon")
+	eq(b and b[2][2], "1-2x 75% 5s", "valued as a third of a greater")
+	eq(b and b[3][2], "1x 10% 25s", "shard on a weapon")
+	eq(b and b[5][2], "9s 85c", "weapon value")
+
+	-- a blue: one shard
+	b = hover(1003) -- Knight's Breastplate: blue, item level 33
+	eq(b and b[1][1], "Small Glowing Shard", "blue gives a shard")
+	eq(b and b[1][2], "1x 100% 60s", "always one")
+	eq(b and b[3][2], "57s", "blue value")
+
+	-- an epic whose material was never priced
+	Mock.item(1010, { name = "Hero's Blade", classID = 2, quality = 4, ilvl = 58, equipLoc = "INVTYPE_WEAPON" })
+	b = hover(1010)
+	eq(b and b[1][1], "Nexus Crystal", "epic gives a Nexus Crystal")
+	eq(b and b[1][2], "1x 100% no price", "says when a material has no price")
+	eq(b and b[3][2], "no prices yet", "and gives no value")
+
+	-- nothing for what cannot be disenchanted
+	Mock.item(11287, { name = "Lesser Magic Wand", classID = 2, quality = 2, ilvl = 23, equipLoc = "INVTYPE_RANGEDRIGHT" })
+	Mock.item(1012, { name = "Linen Cloth", classID = 7, quality = 1, ilvl = 5, equipLoc = "" })
+	Mock.item(1013, { name = "Worn Tunic", classID = 4, quality = 1, ilvl = 10, equipLoc = "INVTYPE_CHEST" })
+	check(hover(1004) == nil, "not on a shirt")
+	check(hover(11287) == nil, "not on an enchanter's wand")
+	check(hover(1012) == nil, "not on trade goods")
+	check(hover(1013) == nil, "not on a white item")
+	eq(#GameTooltip._lines, 1, "the white item's tooltip is left as it was")
+
+	-- an item the client has not loaded yet: nothing, then the block
+	Mock.item(1014, { name = "Unseen Gloves", classID = 4, quality = 2, ilvl = 28, equipLoc = "INVTYPE_HAND", cached = false })
+	check(hover(1014) == nil, "nothing while the item is loading")
+	Mock.advance(0.3)
+	check(hover(1014) ~= nil, "the block once it has loaded")
+
+	-- every item tooltip but the comparison one
+	check(hover(1001, ItemRefTooltip) ~= nil, "chat links")
+	check(hover(1001, ShoppingTooltip1) == nil, "not the equipped item shown beside it")
+	local bag, slot = Mock.give(1001)
+	GameTooltip:SetOwner(UIParent, "ANCHOR_NONE")
+	GameTooltip:SetBagItem(bag, slot)
+	check(tipBlock(GameTooltip) ~= nil, "items in your bags")
+	GameTooltip:SetOwner(UIParent, "ANCHOR_NONE")
+	GameTooltip:SetItemKey(1001, 0, 0)
+	check(tipBlock(GameTooltip) ~= nil, "auction house rows")
+
+	-- /des tooltip off and on
+	ns.Slash("tooltip off")
+	eq(ns.db.tooltip, false, "/des tooltip off")
+	check(hover(1001) == nil, "off: no block")
+	ns.Slash("tooltip")
+	eq(ns.db.tooltip, true, "/des tooltip toggles it back on")
+	check(hover(1001) ~= nil, "on again")
+	local said = false
+	for _, line in ipairs(Mock.printed) do
+		if line:find("Disenchant results on item tooltips on", 1, true) then said = true end
+	end
+	check(said, "says it is on")
+end)
+
+scenario("item tooltips: missing prices, long shots, the Arcane Salvager", function()
+	world()
+	local ns = Mock.load(ADDON_DIR)
+	priced(ns, { [L_GLIM] = true })
+	local b = hover(1001)
+	eq(b and b[3][2], "1x 5% no price", "the unpriced shard")
+	eq(b and b[5][2], "8s 55c?", "valued without it, marked with a ?")
+	check(b and b[3].line.right:find("|cff808080no price|r", 1, true) ~= nil, "no price, in grey")
+
+	-- the Nexus Crystal on a level 56+ blue: shown, greyed, left out of the value
+	Mock.item(1011, { name = "Ornate Shield", classID = 4, quality = 3, ilvl = 58, equipLoc = "INVTYPE_SHIELD" })
+	ns.StoreMatPrice(L_BRILLIANT, 30000)
+	ns.StoreMatPrice(NEXUS, 200000)
+	b = hover(1011)
+	eq(b and b[1][2], "1x 99.5% 3g", "the shard")
+	eq(b and b[2][1], "Nexus Crystal", "the long shot is listed")
+	eq(b and b[2][2], "1x 0.5% 20g", "with its chance")
+	check(b and grey(b[2].line.lc) and grey(b[2].line.rc), "greyed: not in the value")
+	check(b and b[2].line.right:find("|cff808080", 1, true) ~= nil, "its price greyed too")
+	eq(b and b[4][2], "2g 83s 57c", "value from the shard alone")
+	ns.Slash("longshots on")
+	b = hover(1011)
+	check(b and not grey(b[2].line.lc), "counted: no longer greyed")
+	eq(b and b[4][2], "2g 93s 7c", "value with the Nexus Crystal")
+
+	-- the Arcane Salvager, when you count it
+	priced(ns)
+	ns.db.salvager = true
+	b = hover(1001)
+	eq(b and b[5][2], "11s 30c", "dust and essence 10% up")
+	eq(b and b[6][1], "Includes the Arcane Salvager bonus (+10%)", "and says so")
+	eq(b and b[5][2], ns.PlainMoney(ns.Value(2, "armor", 28)), "still the sniper's value")
+	b = hover(1003)
+	eq(b and #b, 3, "no Salvager line where it adds nothing (a blue)")
+
+	-- the formatting itself
+	eq(ns.TT.Chance(0.995), "99.5%", "99.5%")
+	eq(ns.TT.Chance(0.005), "0.5%", "0.5%")
+	eq(ns.TT.Chance(0.22), "22%", "22%")
+	eq(ns.TT.Chance(1), "100%", "100%")
+	eq(ns.TT.Qty({ min = 2, max = 4 }), "2-4x", "a range")
+	eq(ns.TT.Qty({ min = 1, max = 1 }), "1x", "one")
+end)
+
+scenario("item tooltips: the addon's own windows keep their own breakdown", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	scan(ns)
+	ns.UI.Update()
+	local rows = 0
+	for _, w in ipairs(Mock.widgets()) do
+		if w.row and w._scripts.OnEnter then
+			rows = rows + 1
+			w._scripts.OnEnter(w)
+			check(not hasHeader(GameTooltip), "a sniper row has no second block")
+			check(hasLine(GameTooltip, "Disenchant, on average:"), "only its own breakdown")
+		end
+	end
+	check(rows > 0, "a sniper row was hovered")
+	Mock.give(1001)
+	ns.Slash("de")
+	local items = 0
+	for _, w in ipairs(Mock.widgets()) do
+		if w.item and w.desOwnTip and w._scripts.OnEnter then
+			items = items + 1
+			w._scripts.OnEnter(w)
+			check(not hasHeader(GameTooltip), "a disenchant window row has no second block")
+			check(hasLine(GameTooltip, "Disenchants, on average:"), "only its own breakdown")
+		end
+	end
+	check(items > 0, "a disenchant window row was hovered")
+	check(hover(1001) ~= nil, "the same item elsewhere gets the block")
+end)
+
+scenario("item tooltips on a client without tooltip data", function()
+	world()
+	TooltipDataProcessor = {}
+	local ns = Mock.load(ADDON_DIR)
+	eq(ns.TT.via, "script", "falls back to the tooltips' item script")
+	priced(ns)
+	local b = hover(1001)
+	eq(b and b[1][2], "1-2x 75% 4s", "the same block")
+	check(hover(1001, ItemRefTooltip) ~= nil, "chat links too")
+	check(hover(1001, ShoppingTooltip1) == nil, "not the comparison tooltip")
+	Mock.reset()
+	check(TooltipDataProcessor.AddTooltipPostCall ~= nil, "the mock puts tooltip data back")
+end)
+
 io.write(string.format("%d checks passed, %d failed\n", passed, failed))
 TEST_FAILED = failed

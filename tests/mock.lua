@@ -206,6 +206,7 @@ Enum = {
 	AuctionHouseSortOrder = { Price = 0, Name = 1, Level = 2, Bid = 3, Buyout = 4, TimeRemaining = 5 },
 	AuctionHouseFilter = { UncommonQuality = 8, RareQuality = 9, EpicQuality = 10 },
 	AuctionHouseError = { NotEnoughMoney = 0, ItemNotFound = 4, IsBusy = 7, Unavailable = 8, DatabaseError = 10 },
+	TooltipDataType = { Item = 0, Spell = 1, Unit = 2 },
 }
 local FILTER_QUALITY = { [8] = 2, [9] = 3, [10] = 4 }
 
@@ -409,8 +410,99 @@ function Mock.secureAction(btn)
 	end
 end
 
+----------------------------------------------------------------------
+-- Tooltips: Set... shows an item, then runs the addons' post-calls, the
+-- way the client's tooltip data does (or the old OnTooltipSetItem script)
+----------------------------------------------------------------------
+
+local postCalls = {}
+local Processor = { AllTypes = "ALL" }
+function Processor.AddTooltipPostCall(kind, fn)
+	postCalls[#postCalls + 1] = { kind = kind, fn = fn }
+end
+TooltipDataProcessor = Processor
+
+-- Coin icons stand in as letters: "4s", "10s 45c", "1g 2s".
+function GetMoneyString(money)
+	money = math.floor(money)
+	local g, s, c = math.floor(money / 10000), math.floor(money / 100) % 100, money % 100
+	local parts = {}
+	if g > 0 then parts[#parts + 1] = g .. "g" end
+	if s > 0 then parts[#parts + 1] = s .. "s" end
+	if c > 0 or #parts == 0 then parts[#parts + 1] = c .. "c" end
+	return table.concat(parts, " ")
+end
+
+function C_Item.GetItemIconByID(id) return 132000 end
+
+local Tip = {}
+function Tip.SetOwner(self, owner)
+	self._owner, self._lines, self._item = owner, {}, nil
+end
+function Tip.GetOwner(self) return self._owner end
+function Tip.GetName(self) return self._name end
+function Tip.ClearLines(self) self._lines = {} end
+function Tip.NumLines(self) return #self._lines end
+function Tip.AddLine(self, text, r, g, b)
+	self._lines[#self._lines + 1] = { left = text, lc = { r, g, b } }
+end
+function Tip.AddDoubleLine(self, left, right, lr, lg, lb, rr, rg, rb)
+	self._lines[#self._lines + 1] = { left = left, right = right, lc = { lr, lg, lb }, rc = { rr, rg, rb } }
+end
+function Tip.HasScript(self, name) return name == "OnTooltipSetItem" end
+function Tip.GetItem(self)
+	local it = self._item
+	if it then return it.name, it.link, it.id end
+end
+
+local function ShowItem(self, id, link)
+	self._lines, self._item = {}, nil
+	local def = id and Items[id]
+	if not def then
+		self:Hide()
+		return
+	end
+	self._item = { id = id, link = link or LinkOf(id), name = def.name }
+	self:AddLine(def.name or ("item " .. id))
+	local data = { type = Enum.TooltipDataType.Item, id = id }
+	for _, pc in ipairs(postCalls) do
+		if pc.kind == Enum.TooltipDataType.Item or pc.kind == Processor.AllTypes then pc.fn(self, data) end
+	end
+	if self._scripts.OnTooltipSetItem then self._scripts.OnTooltipSetItem(self) end
+	self:Show()
+end
+function Tip.SetHyperlink(self, link)
+	ShowItem(self, type(link) == "string" and tonumber(link:match("item:(%d+)")) or nil, link)
+end
+function Tip.SetItemByID(self, id) ShowItem(self, id) end
+function Tip.SetItemKey(self, id) ShowItem(self, id) end
+function Tip.SetBagItem(self, bag, slot)
+	local it = Mock.bags[bag] and Mock.bags[bag][slot]
+	ShowItem(self, it and it.itemID)
+end
+
+local function MakeTooltip(t)
+	for k, fn in pairs(Tip) do t[k] = fn end
+	t._lines = {}
+	return t
+end
+MakeTooltip(GameTooltip)
+ItemRefTooltip = MakeTooltip(NewWidget("GameTooltip", "ItemRefTooltip"))     -- chat links
+ShoppingTooltip1 = MakeTooltip(NewWidget("GameTooltip", "ShoppingTooltip1")) -- the equipped item beside it
+Mock.tooltips = { GameTooltip, ItemRefTooltip, ShoppingTooltip1 }
+
+local function ResetTooltips()
+	postCalls = {}
+	TooltipDataProcessor = Processor
+	for _, t in ipairs(Mock.tooltips) do
+		t._lines, t._item, t._owner = {}, nil, nil
+		t._scripts.OnTooltipSetItem = nil
+	end
+end
+
 function Mock.reset()
 	Mock.unhook()
+	ResetTooltips()
 	Mock.bags = {}
 	Mock.loot = {}
 	Mock.deResults = {}
@@ -429,7 +521,7 @@ function Mock.reset()
 	Mock.sounds = 0
 	for k in pairs(Items) do Items[k] = nil end
 	-- keep UIParent / GameTooltip, forget the addon's own frames
-	frames = { UIParent, GameTooltip, Minimap }
+	frames = { UIParent, GameTooltip, Minimap, ItemRefTooltip, ShoppingTooltip1 }
 	_G.DESniperMinimapButton = nil
 	AH.auctions = {}      -- { id, itemID, level, suffix, buyout, qty, mine }
 	AH.commodities = {}   -- [itemID] = { { unitPrice, quantity }, ... }

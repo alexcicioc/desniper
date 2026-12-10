@@ -543,6 +543,7 @@ local function Build()
 			r.cells[c.id] = fs
 		end
 
+		r.desOwnTip = true -- shows its own breakdown, not the item tooltip block
 		r:SetScript("OnEnter", ShowRowTooltip)
 		r:SetScript("OnLeave", HideTooltip)
 		r:SetScript("OnClick", OnRowClick)
@@ -599,6 +600,7 @@ local function Build()
 			fs:SetWidth(c.w)
 			l.cells[c.id] = fs
 		end
+		l.desOwnTip = true
 		l:SetScript("OnEnter", ShowLogTooltip)
 		l:SetScript("OnLeave", HideTooltip)
 		logLines[i] = l

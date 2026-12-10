@@ -482,6 +482,7 @@ local function Build()
 	Kit.Rule(f, LIST_TOP - 4)
 	local _, lines = Kit.Table(f, LIST_COLS, LIST_TOP, LIST_ROWS, ROW_H, WIDTH - 12)
 	for i = 1, #lines do
+		lines[i].desOwnTip = true -- shows its own breakdown, not the item tooltip block
 		lines[i]:SetScript("OnEnter", ShowItemTooltip)
 		lines[i]:SetScript("OnLeave", Kit.HideTooltip)
 		lines[i]:SetScript("OnClick", OnItemClick)
