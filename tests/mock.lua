@@ -564,6 +564,8 @@ function Mock.reset()
 	DESniperDB = nil
 	_G.DESniperFrame, _G.DESniperBuyButton, _G.AuctionHouseFrame = nil, nil, nil
 	_G.DESniperAcceptButton, _G.DESniperSkipButton, _G.DESniperSellTab = nil, nil, nil
+	_G.DESniperIgnoredFrame = nil
+	Mock.menu = nil
 end
 
 local function keystr(k)
@@ -793,6 +795,41 @@ end
 function GetMoney() return AH.money end
 
 function C_AuctionHouse.SupportsCopperValues() return AH.copper ~= false end
+
+-- Blizzard's context menu (Blizzard_Menu's MenuUtil): what was built, for
+-- the tests to read (Mock.menu.entries) and click (Mock.menuClick(text)).
+MenuUtil = {}
+function MenuUtil.CreateContextMenu(owner, generator)
+	local root = { entries = {} }
+	local function add(kind, text, callback, data)
+		local e = { kind = kind, text = text, callback = callback, data = data, enabled = true }
+		function e:SetTooltip(fn) self.tooltip = fn end
+		function e:SetEnabled(v) self.enabled = v end
+		root.entries[#root.entries + 1] = e
+		return e
+	end
+	function root:CreateTitle(text) return add("title", text) end
+	function root:CreateButton(text, callback, data) return add("button", text, callback, data) end
+	function root:CreateDivider() return add("divider") end
+	generator(owner, root)
+	Mock.menu = { owner = owner, entries = root.entries }
+	return Mock.menu
+end
+
+-- Clicks a menu entry by its text; false when it is disabled.
+function Mock.menuClick(text)
+	local m = assert(Mock.menu, "no menu is open")
+	for _, e in ipairs(m.entries) do
+		if e.text == text then
+			assert(e.kind == "button", text .. " is not a button")
+			if e.enabled == false then return false end
+			Mock.menu = nil
+			e.callback(e.data)
+			return true
+		end
+	end
+	error("the menu has no entry " .. text)
+end
 
 -- Blizzard's Auctions tab reloads your auctions and bids with these.
 function C_AuctionHouse.QueryOwnedAuctions(sorts)

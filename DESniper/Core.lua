@@ -10,7 +10,7 @@
 
 local ADDON, ns = ...
 
-ns.version = "0.12.1"
+ns.version = "0.13.0"
 
 local floor, min, max, abs = math.floor, math.min, math.max, math.abs
 
@@ -1101,9 +1101,22 @@ function ns.SortRows(list)
 	S.needSort = false
 end
 
--- Never offer this item again, and take it off the list now.
-function ns.IgnoreItem(id)
-	ns.db.ignore[id] = true
+-- An item's name by id, for items that may not be on the list.
+function ns.ItemName(id)
+	local n = C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(id)
+	if n and n ~= "" then return n end
+	if C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, id) end
+	return "item " .. tostring(id)
+end
+
+-- Never offer this item again, and take it off the list now. Kept with its
+-- name and the date, for the window that undoes it (UI.ShowIgnored).
+function ns.IgnoreItem(id, name)
+	name = name or ns.ItemName(id)
+	-- A name the client did not know yet is looked up again when listed.
+	local known = name ~= ("item " .. tostring(id))
+	ns.db.ignore[id] = { name = known and name or nil, at = time() }
+	Debug("ignore: %s (%d), permanently", name, id)
 	local current = false
 	for i = 1, #S.rows do
 		local r = S.rows[i]
@@ -1178,6 +1191,121 @@ local function ApplyPrice(row, listPrice, price, total)
 	end
 end
 ns.ApplyPrice = ApplyPrice
+
+----------------------------------------------------------------------
+-- Skipping and ignoring from a row's menu, and undoing either
+----------------------------------------------------------------------
+
+-- Skip any row: the one being bought as its Skip button does; another one
+-- stays off the list for an hour, unless it gets cheaper than now.
+function ns.SkipRow(row)
+	if not row then return end
+	if row == B.row then return B.Skip() end
+	local price = row.shownPrice
+	Debug("skip: %s at %s (from the list)", ns.RowName(row), tostring(price))
+	row.alive, row.near, row.status = false, false, "skipped"
+	if price then
+		local mem = Memory(row.ks, true)
+		mem.skipAt, mem.t, mem.row, mem.visit = price, Now(), row, ns.visitAt
+		row.skipAt = price
+	end
+	if B.picked == row then B.picked = nil end
+	ns.Prune()
+	S.needSort = true
+	ns.Refresh()
+end
+
+-- Something came back: the buyer may take it up if it had nothing to do.
+local function Reconsider()
+	S.needSort = true
+	local shown = not (ns.UI and ns.UI.IsShown) or ns.UI.IsShown()
+	if ns.ahOpen and shown and B.state == "DONE" and not S.scanning then B.Advance() end
+	ns.Refresh()
+end
+
+-- Undo a skip. Skipped during this visit, the row comes back at once at its
+-- last price (checked live before any purchase, as always); otherwise it
+-- comes back with the next scan. Returns the row when it is back.
+function ns.Unskip(ks)
+	local mem = S.memory[ks]
+	local row = S.byKey[ks]
+	if not row and mem and mem.row and mem.visit == ns.visitAt then row = mem.row end
+	if mem then mem.skipAt, mem.row, mem.visit = nil, nil, nil end
+	Debug("unskip: %s", row and ns.RowName(row) or ks)
+	if not (row and ns.ahOpen) then return nil end
+	row.skipAt = nil
+	if not S.byKey[ks] then
+		S.byKey[ks] = row
+		S.rows[#S.rows + 1] = row
+	end
+	if row.shownPrice then ApplyPrice(row, row.listPrice or row.shownPrice, row.shownPrice, row.available) end
+	ns.Prune() -- over your limits and not shown greyed: off the list again
+	Reconsider()
+	return row
+end
+
+-- An ignored item's name: kept with it, looked up (and then kept) for older
+-- entries and ones ignored before the client knew the name.
+local function IgnoredName(id, e)
+	if type(e) == "table" and e.name then return e.name end
+	local n = ns.ItemName(id)
+	if type(e) == "table" and n ~= ("item " .. tostring(id)) then e.name = n end
+	return n
+end
+
+-- Undo an ignore. Rows of it still listed are valued again at once; the
+-- rest come back with the next scan. Returns its name, or nil if it was
+-- not ignored.
+function ns.Unignore(id)
+	local e = ns.db.ignore[id]
+	if not e then return nil end
+	local name = IgnoredName(id, e)
+	ns.db.ignore[id] = nil
+	Debug("unignore: %s (%d)", name, id)
+	for i = 1, #S.rows do
+		local r = S.rows[i]
+		if r.id == id and not r.alive and r.shownPrice then
+			ApplyPrice(r, r.listPrice or r.shownPrice, r.shownPrice, r.available)
+		end
+	end
+	Reconsider()
+	return name
+end
+
+-- What is skipped right now, newest first: { ks, id, name, price, left (s) }.
+-- A skipped item that got cheaper since is back on the list: not in here.
+function ns.SkippedList()
+	local list, now = {}, Now()
+	for ks, m in pairs(S.memory) do
+		local left = MEMORY_SECONDS - (now - (m.t or 0))
+		local row = S.byKey[ks] or m.row
+		if m.skipAt and left > 0 and not (row and row.alive) then
+			local id = tonumber(ks:match("^(%d+)"))
+			list[#list + 1] = { ks = ks, id = id, name = row and ns.RowName(row) or ns.ItemName(id),
+				price = m.skipAt, left = left, t = m.t or 0 }
+		end
+	end
+	table.sort(list, function(a, b)
+		if a.t ~= b.t then return a.t > b.t end
+		return a.ks < b.ks
+	end)
+	return list
+end
+
+-- What is ignored for good, newest first: { id, name, at (or nil) }.
+function ns.IgnoredList()
+	local list = {}
+	for id, e in pairs(ns.db.ignore) do
+		if e then
+			list[#list + 1] = { id = id, name = IgnoredName(id, e), at = type(e) == "table" and e.at or nil }
+		end
+	end
+	table.sort(list, function(a, b)
+		if (a.at or 0) ~= (b.at or 0) then return (a.at or 0) > (b.at or 0) end
+		return a.name < b.name
+	end)
+	return list
+end
 
 -- The row being bought is never changed under the buyer: if the price seen
 -- differs from the listing it is about to buy (cheaper, or that listing was
@@ -1263,17 +1391,23 @@ local function AddCandidate(result, quality, since)
 		status = "new", alive = true, bought = 0, fail = 0,
 	}
 	ns.Reprice(row)
+	local mem = Memory(ks)
+	if mem and mem.skipAt and price >= mem.skipAt then
+		-- Still skipped: off the list, kept aside at this price for an undo
+		-- (ns.Unskip).
+		row.skipAt, row.alive, row.near, row.status = mem.skipAt, false, false, "skipped"
+		mem.row, mem.visit = row, ns.visitAt
+		return
+	end
 	if price > row.maxPrice then
 		-- Worth more than it costs, but not by enough for your limits: shown
 		-- greyed so the list can be compared with other addons, never bought.
 		if not (ns.db.near and row.value and price <= row.value) then return end
 		row.alive, row.status, row.near = false, "over", true
 	end
-	local mem = Memory(ks)
 	if mem then
 		if mem.ref then row.refPrice = min(price, mem.ref) end
 		row.skipAt = mem.skipAt
-		if row.skipAt and price >= row.skipAt then return end
 	end
 	S.byKey[ks] = row
 	S.rows[#S.rows + 1] = row
@@ -1352,6 +1486,15 @@ local function DropUnseen()
 				r.alive, r.near, r.listings = false, false, nil
 				r.status = (r.bought > 0) and "done" or "gone"
 			end
+		end
+	end
+	-- Skipped items are kept aside for an undo: one this scan did not find
+	-- is gone, and comes back only with a scan that finds it.
+	for ks, m in pairs(S.memory) do
+		local r = m.row
+		if r and S.byKey[ks] ~= r and not S.seen[ks] and S.done[r.quality]
+			and max(r.verifiedAt or 0, r.boughtAt or 0) < since then
+			m.row = nil
 		end
 	end
 end
@@ -2719,7 +2862,7 @@ function B.Skip()
 	row.alive, row.status = false, wasOver and "over" or "skipped"
 	if price and not wasOver then
 		local mem = Memory(row.ks, true)
-		mem.skipAt, mem.t = price, Now()
+		mem.skipAt, mem.t, mem.row, mem.visit = price, Now(), row, ns.visitAt
 		row.skipAt = price
 	end
 	Q.Clear("search")
@@ -2786,7 +2929,7 @@ function ns.AskText()
 	elseif state == "CHECK" then
 		return string.format("%d under your limit is unusual - sure it can be disenchanted? Accept buys, Skip moves on.", ns.Buyable(row)), true
 	end
-	return "Skip passes on it for now. Right-click the row to ignore it for good.", false
+	return "Skip passes on it for now. Right-click any row to skip or ignore it.", false
 end
 
 function ns.StatusText()
@@ -3073,7 +3216,7 @@ local function PrintHelp()
 	print("  /des quality green||blue||epic on||off      /des sort profit||roi")
 	print("  /des key F - bind the buy key while the window is open (/des key none)")
 	print("  /des mats - material prices and how each was taken      /des price <item link or id> 12s||clear")
-	print("  /des ignore <item link or id>, /des unignore <...>      /des stats")
+	print("  /des ignored - what you skipped or ignored, to undo it; /des ignore||unignore <item link or id>")
 	print("  /des log - what was paid for the last 15 purchases (/des log 50 for more)")
 	print("  /des bulk 5 - ask before buying an item with this many copies under the limit (0 = off)")
 	print("  /des near on||off - also list, greyed, items under their value but over your limit")
@@ -3312,17 +3455,19 @@ function ns.Slash(msg)
 				Print(ns.MatName(id) .. " fixed at " .. ns.Money(c) .. ".")
 			end
 		end
+	elseif cmd == "ignored" or cmd == "skipped" then
+		if ns.UI and ns.UI.ToggleIgnored then ns.UI.ToggleIgnored() end
 	elseif cmd == "ignore" or cmd == "unignore" then
 		local id = ItemIDFromText(rest)
 		if not id then
-			Print("Use /des " .. cmd .. " <item link or id>.")
+			Print("Use /des " .. cmd .. " <item link or id>, or /des ignored for the list.")
+		elseif cmd == "ignore" then
+			ns.IgnoreItem(id)
+			Print(ns.ItemName(id) .. " will be ignored from now on. /des ignored lists what is ignored, to undo it.")
 		else
-			if cmd == "ignore" then
-				ns.IgnoreItem(id)
-			else
-				db.ignore[id] = nil
-			end
-			Print("Item " .. id .. ((cmd == "ignore") and " will be ignored." or " is no longer ignored. Scan again to see it."))
+			local name = ns.Unignore(id)
+			Print(name and (name .. " is no longer ignored: it comes back with the next scan.")
+				or (ns.ItemName(id) .. " was not ignored."))
 		end
 	elseif cmd == "debug" or cmd == "trace" then
 		local arg = string.lower(rest or "")

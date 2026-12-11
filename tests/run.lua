@@ -544,7 +544,7 @@ scenario("slash commands", function()
 	eq(ns.RawMatPrice(11083), 500, "manual price wins")
 	ns.Slash("price 11083 clear") eq(ns.sdb.mats[11083].manual, nil, "manual price cleared")
 	ns.Slash("ignore |cff1eff00|Hitem:1001::::|h[Bandit Cloak]|h|r")
-	eq(ns.db.ignore[1001], true, "ignore by link")
+	eq(ns.db.ignore[1001] and ns.db.ignore[1001].name, "Bandit Cloak", "ignore by link, kept with its name")
 	ns.Slash("unignore 1001")     eq(ns.db.ignore[1001], nil, "unignore")
 	ns.Slash("key f")             eq(ns.db.key, "F", "key")
 	ns.Slash("mats") ns.Slash("stats") ns.Slash("settings") ns.Slash("help") ns.Slash("nonsense")
@@ -671,7 +671,9 @@ scenario("every widget script runs", function()
 	Mock.advance(2)
 	eq(ns.B.row.id, 1002, "left-click targets the row")
 	sword._scripts.OnClick(sword, "RightButton")
-	eq(ns.db.ignore[1002], true, "right-click ignores the item")
+	check(Mock.menu ~= nil, "right-click opens a menu")
+	check(Mock.menuClick("Ignore permanently"), "ignore the item from it")
+	check(ns.db.ignore[1002] ~= nil, "the item is ignored")
 	check(ns.B.row == nil or ns.B.row.id ~= 1002, "and moves off it")
 	Mock.advance(2)
 	ns.UI.Update()
@@ -3494,6 +3496,241 @@ scenario("Blizzard's Auctions tab reloading your auctions does not pause the add
 	Mock.advance(1)
 	userQuery(function() C_AuctionHouse.SendSearchQuery(C_AuctionHouse.MakeItemKey(1003), {}, false) end)
 	check(ns.Paused(), "a search of yours still pauses")
+end)
+
+local function rowFrame(ns, row)
+	for _, rf in ipairs(ns.UI.rowFrames) do
+		if rf.row == row and rf:IsShown() then return rf end
+	end
+end
+
+local function rightClick(ns, row)
+	local rf = assert(rowFrame(ns, row), "the row is shown")
+	Mock.menu = nil
+	rf:GetScript("OnClick")(rf, "RightButton")
+	return Mock.menu, rf
+end
+
+scenario("right-click a row: skip it or ignore it, and undo either in the Ignored window", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	Mock.auction(1002, 600)
+	scan(ns)
+	eq(ns.B.state, "ARMED", "an item is READY")
+	local ready, other = ns.B.row, nil
+	for _, r in ipairs(ns.S.rows) do
+		if r ~= ready and r.alive then other = r end
+	end
+	check(other ~= nil, "a second item is listed")
+	local name = ns.RowName(other)
+
+	local m, rf = rightClick(ns, other)
+	check(m and m.owner == rf, "right-click opens a menu on the row")
+	local texts = {}
+	for _, e in ipairs(m.entries) do texts[#texts + 1] = e.text or "-" end
+	eq(table.concat(texts, " | "), name .. " | Skip for now | Ignore permanently | - | Ignored and skipped items...", "its entries")
+	eq(m.entries[1].kind, "title", "the item's name is its title")
+	check(m.entries[2].tooltip and m.entries[3].tooltip, "Skip and Ignore explain themselves")
+	check(Mock.menuClick("Skip for now"), "Skip for now")
+	eq(other.alive, false, "the row is off the list")
+	eq(ns.S.byKey[other.ks], nil, "gone from it")
+	eq(ns.B.row, ready, "the READY item is untouched")
+	eq(ns.B.state, "ARMED", "and still READY")
+	check(logHas(ns, "skip: " .. name .. " at 600 (from the list)"), "logged")
+
+	-- the Ignored window lists it, with Undo
+	DESniperFrame.ignoredButton:Click()
+	local w = DESniperIgnoredFrame
+	check(w and w:IsShown(), "the Ignored button opens the window")
+	local lines = ns.UI.ignoredLines
+	eq(lines[1].entry and lines[1].entry.kind, "skip", "the skipped item is listed")
+	eq(lines[1].cells.name:GetText(), name, "by name")
+	eq(lines[1].cells.what:GetText(), "Skipped at " .. ns.Money(600) .. ", 60 min left", "at what price, for how long")
+	check(not lines[2]:IsShown(), "and nothing else")
+	eq(w.foot:GetText(), "1 skipped, 0 ignored", "counted")
+	lines[1]:GetScript("OnEnter")(lines[1])
+	lines[1].undo:Click()
+	eq(ns.S.byKey[other.ks], other, "Undo: the row is back on the list")
+	eq(other.alive, true, "buyable again")
+	check(said(name .. " is no longer skipped: it is back on the list."), "chat says so")
+	check(logHas(ns, "unskip: " .. name), "logged")
+	check(w.empty:IsShown(), "the window is empty now")
+	eq(w.foot:GetText(), "0 skipped, 0 ignored", "and counts nothing")
+
+	-- ignore it permanently, then undo that
+	check(rightClick(ns, other), "the menu again")
+	check(Mock.menuClick("Ignore permanently"), "Ignore permanently")
+	local e = ns.db.ignore[other.id]
+	check(type(e) == "table" and e.name == name and e.at, "kept with its name and the date")
+	eq(ns.S.byKey[other.ks], nil, "off the list")
+	check(said(name .. " will be ignored from now on. The Ignored button (or /des ignored) undoes it."), "chat says how to undo it")
+	eq(lines[1].entry and lines[1].entry.kind, "ignore", "the window shows it at once")
+	eq(lines[1].cells.what:GetText(), "Ignored permanently, since " .. date("%d %b", time()), "since today")
+	Mock.advance(130)
+	scan(ns)
+	eq(ns.S.byKey[other.ks], nil, "a scan does not bring it back")
+	lines[1].undo:Click()
+	eq(ns.db.ignore[other.id], nil, "Undo: no longer ignored")
+	check(said(name .. " is no longer ignored: it comes back with the next scan."), "chat says when it comes back")
+	check(logHas(ns, "unignore: " .. name), "logged")
+	scan(ns)
+	check(ns.S.byKey[other.ks] and ns.S.byKey[other.ks].alive, "the next scan lists it again")
+
+	-- the window from the menu, and from /des ignored
+	w:Hide()
+	check(rightClick(ns, ns.B.row), "the READY item's menu")
+	check(Mock.menuClick("Ignored and skipped items..."), "its last entry")
+	check(w:IsShown(), "opens the window")
+	ns.Slash("ignored")
+	check(not w:IsShown(), "/des ignored closes it")
+	ns.Slash("ignored")
+	check(w:IsShown(), "and opens it")
+end)
+
+scenario("Skip from the menu of the item being bought moves on, and waits while it is being bought", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	Mock.auction(1001, 510)
+	scan(ns)
+	local row = ns.B.row
+	eq(ns.B.state, "ARMED", "READY")
+	Mock.AH.bidLatency = 5
+	press(ns)
+	eq(ns.B.state, "BUYING", "being bought")
+	check(rightClick(ns, row), "its menu while it is being bought")
+	eq(Mock.menuClick("Skip for now"), false, "Skip cannot interrupt a purchase")
+	Mock.advance(6)
+	Mock.AH.bidLatency = nil
+	eq(ns.B.state, "ARMED", "the next copy is READY")
+	check(rightClick(ns, row), "the menu again")
+	check(Mock.menuClick("Skip for now"), "Skip for now")
+	eq(ns.B.state, "DONE", "it moves on, as the Skip button does")
+	check(logHas(ns, "skip: Bandit Cloak at 510 (armed)"), "logged as a skip of the READY item")
+	DESniperFrame.ignoredButton:Click()
+	eq(ns.UI.ignoredLines[1].entry and ns.UI.ignoredLines[1].entry.name, "Bandit Cloak", "listed as skipped")
+end)
+
+scenario("a skip from an earlier visit comes back with the next scan; old ignores keep their names", function()
+	world()
+	DESniperDB = { ignore = { [1003] = true } } -- as saved before 0.13.0
+	local ns = start()
+	Mock.auction(1001, 500)
+	Mock.auction(1002, 600)
+	scan(ns)
+	local other
+	for _, r in ipairs(ns.S.rows) do
+		if r ~= ns.B.row and r.alive then other = r end
+	end
+	check(rightClick(ns, other), "the second item's menu")
+	Mock.menuClick("Skip for now")
+	Mock.fire("AUCTION_HOUSE_CLOSED")
+	Mock.advance(5)
+	open(ns)
+	ns.UI.ShowIgnored()
+	local lines = ns.UI.ignoredLines
+	eq(lines[1].entry and lines[1].entry.kind, "skip", "still skipped after leaving the auction house")
+	eq(lines[2].entry.id, 1003, "the old ignore is listed")
+	check(lines[2].entry.name ~= "item 1003", "with the item's name: " .. tostring(lines[2].entry.name))
+	eq(lines[2].cells.what:GetText(), "Ignored permanently", "no date for it")
+	lines[1].undo:Click()
+	check(said("is no longer skipped: it comes back with the next scan."), "the list was cleared since: the next scan")
+	scan(ns)
+	check(ns.S.byKey[other.ks] and ns.S.byKey[other.ks].alive, "and the scan lists it")
+end)
+
+scenario("undoing a skip uses what the last scan found", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	local a = Mock.auction(1002, 600)
+	scan(ns)
+	local other
+	for _, r in ipairs(ns.S.rows) do
+		if r ~= ns.B.row and r.alive then other = r end
+	end
+	local ks = other.ks
+	check(rightClick(ns, other), "the second item's menu")
+	Mock.menuClick("Skip for now")
+	-- the next scan finds it a little dearer: still skipped, kept at that price
+	Mock.removeAuction(a)
+	local b = Mock.auction(1002, 610)
+	Mock.advance(130)
+	scan(ns)
+	eq(ns.S.byKey[ks], nil, "still skipped after the scan")
+	ns.UI.ShowIgnored()
+	eq(ns.UI.ignoredLines[1].cells.what:GetText():match("^Skipped at (.-),"), ns.Money(600), "at the price it was skipped at")
+	ns.UI.ignoredLines[1].undo:Click()
+	local back = ns.S.byKey[ks]
+	eq(back and back.shownPrice, 610, "Undo brings it back at the price the scan found")
+	check(back and back.alive, "buyable")
+	-- skipped again, then sold to someone else: the next complete scan
+	-- does not find it, so Undo has nothing to bring back
+	check(rightClick(ns, back), "the menu again")
+	Mock.menuClick("Skip for now")
+	Mock.removeAuction(b)
+	Mock.advance(130)
+	scan(ns)
+	Mock.printed = {}
+	ns.UI.ignoredLines[1].undo:Click()
+	eq(ns.S.byKey[ks], nil, "its listing is gone: not brought back")
+	check(said("is no longer skipped: it comes back with the next scan."), "the chat says the next scan")
+	eq(ns.UI.ignoredLines[1]:IsShown(), false, "the window is empty")
+end)
+
+scenario("undoing a skip that no longer passes your limits", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	Mock.auction(1002, 600)
+	scan(ns)
+	local other
+	for _, r in ipairs(ns.S.rows) do
+		if r ~= ns.B.row and r.alive then other = r end
+	end
+	local ks = other.ks
+	check(rightClick(ns, other), "the menu")
+	Mock.menuClick("Skip for now")
+	ns.Slash("near on")
+	ns.Slash("cap 5s") -- the READY item (5s) passes, the skipped one (6s) no longer
+	eq(ns.B.state, "ARMED", "the buyer stays on the READY item")
+	ns.UI.ShowIgnored()
+	Mock.printed = {}
+	ns.UI.ignoredLines[1].undo:Click()
+	local back = ns.S.byKey[ks]
+	check(back and not back.alive and back.near, "back greyed: worth more than it costs, under your minimum")
+	check(said("is no longer skipped, but at its last price it does not pass your limits (it is listed greyed)."), "the chat says so")
+	-- skipped again, greyed rows hidden: Undo does not list it
+	check(rightClick(ns, back), "the greyed row's menu")
+	Mock.menuClick("Skip for now")
+	eq(ns.S.byKey[ks], nil, "skipped")
+	ns.Slash("near off")
+	eq(ns.B.state, "ARMED", "still on the READY item")
+	Mock.printed = {}
+	ns.UI.ignoredLines[1].undo:Click()
+	eq(ns.S.byKey[ks], nil, "over your limits: not listed")
+	check(said("is no longer skipped, but at its last price it does not pass your limits."), "the chat says why")
+	eq(ns.UI.ignoredLines[1]:IsShown(), false, "nothing left in the window")
+end)
+
+scenario("an item ignored before the client knew its name is listed by name", function()
+	world()
+	Mock.item(1014, { name = "Unseen Gloves", classID = 4, quality = 2, ilvl = 28, equipLoc = "INVTYPE_HAND", cached = false })
+	local ns = start()
+	ns.Slash("ignore 1014")
+	check(said("item 1014 will be ignored from now on."), "chat: the client does not know the name yet")
+	eq(ns.db.ignore[1014].name, nil, "no name kept yet")
+	check(ns.db.ignore[1014].at, "but the date")
+	Mock.advance(1) -- the client loads the item
+	ns.UI.ShowIgnored()
+	eq(ns.UI.ignoredLines[1].cells.name:GetText(), "Unseen Gloves", "the window shows its name")
+	eq(ns.db.ignore[1014].name, "Unseen Gloves", "and keeps it")
+	ns.Slash("unignore 1014")
+	check(said("Unseen Gloves is no longer ignored: it comes back with the next scan."), "/des unignore by name")
+	eq(ns.db.ignore[1014], nil, "not ignored")
+	ns.Slash("unignore 1014")
+	check(said("Unseen Gloves was not ignored."), "twice: it says so")
 end)
 
 io.write(string.format("%d checks passed, %d failed\n", passed, failed))

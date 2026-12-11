@@ -10,7 +10,9 @@ and keeps track of what that really earned.
   every visit, with how each price was taken one hover away; minimum
   margin, minimum profit and price cap, most profitable first, a live check
   before every purchase, colours when a price climbs, Accept and Skip under
-  the item being bought (only when they apply), the latest purchases.
+  the item being bought (only when they apply), a right-click menu on every
+  row to skip an item for now or ignore it permanently (and a window to undo
+  either), the latest purchases.
 - **Auto refresh**: quick checks of everything on the list, background full
   scans whose pages update the list as they arrive, material prices
   refreshed before they go stale, and a line showing how fast the auction

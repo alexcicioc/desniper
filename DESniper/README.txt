@@ -1,4 +1,4 @@
-DE Sniper 0.12.1 - for WoW Forever (client 1.60.1)
+DE Sniper 0.13.0 - for WoW Forever (client 1.60.1)
 
 Finds auction house gear that is worth more disenchanted than it costs, and
 buys it one key press at a time, inside the margin you set.
@@ -41,6 +41,8 @@ THE WINDOW
   Purchases       show or hide the latest purchases under the list
   Disenchant      the disenchant window (see below)
   Statistics      profit from what your disenchants really gave (see below)
+  Ignored         what you skipped or ignored, each with Undo (see IGNORED
+                  AND SKIPPED ITEMS)
 
   Changing Min margin or Min profit takes effect at once: greyed rows that
   now pass become candidates, without a rescan.
@@ -89,10 +91,32 @@ THE LIST
                        it is below your margin the addon says so, and
                        Accept (it opens under the row) buys that one
                        listing anyway.
-  Right-click a row    always ignore that item (/des unignore <id> to undo)
+  Right-click a row    a menu: Skip for now, Ignore permanently, and the
+                       window where either is undone (see below)
   Hover                materials, chances, value, margin, and why not bought
   Hover the top line   every material price behind the values, and how it
                        was taken (see MATERIAL PRICES)
+
+IGNORED AND SKIPPED ITEMS
+  Right-click any row in the list for its menu:
+    Skip for now         the item leaves the list for an hour, or until a
+                         listing cheaper than the one you skipped turns up.
+                         The same as Skip under the item being bought, for
+                         any row. Leaving the auction house keeps it;
+                         /reload or /des forget clears every skip.
+    Ignore permanently   the item is never listed or bought again, on any
+                         visit and any character, until you undo it.
+
+  The Ignored button (or /des ignored) opens a window with both: skipped
+  items first, with the price you skipped and the minutes left, then
+  ignored items, with the day you ignored them. Hover one for its tooltip.
+  Undo puts it back:
+  * a skipped item returns to the list at once, at the price the last scan
+    found (checked live before it is bought, as always). If the auction
+    house was closed since, or a scan no longer finds it, it returns with
+    the next scan that does.
+  * an ignored item returns with the next scan.
+  /des ignore <item link or id> and /des unignore <...> still work.
 
 LATEST PURCHASES
   Under the list: the last purchases, newest first, with the time, what you
@@ -331,8 +355,8 @@ CONFIRMATIONS
   /des confirm auto     the default described above
 
   Without the second check, the only guard against an item that cannot be
-  disenchanted is the exclusion list below; right-click a row to ignore an
-  item for good if you meet one.
+  disenchanted is the exclusion list below; right-click a row and choose
+  Ignore permanently if you meet one.
 
   A greyed row you click yourself (below your margin) still needs Accept:
   that is how you buy one listing that does not meet your minimum.
@@ -401,6 +425,7 @@ OTHER COMMANDS
   /des tooltip on|off  what items disenchant into, on their tooltips
   /des timing          how fast the auction house answers here
   /des keep <item>     never offer it for disenchanting (/des unkeep undoes)
+  /des ignored         what you skipped or ignored, to undo it
   /des log             what was paid for each of the last 15 purchases,
                        with the change on the one before (/des log 50)
   /des panel on|off    the latest purchases under the list

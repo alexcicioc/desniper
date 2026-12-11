@@ -182,16 +182,58 @@ function UI.ClearFocus()
 	end
 end
 
+-- A line of a menu entry's tooltip.
+local function MenuTip(title, text)
+	return function(tip)
+		tip:SetText(title, 1, 1, 1)
+		tip:AddLine(text, 0.75, 0.75, 0.75, true)
+	end
+end
+
+-- Right-click on a row: skip it for now or ignore it permanently, and the
+-- window where either is undone.
+function UI.RowMenu(owner, row)
+	if not row then return end
+	local name = ns.RowName(row)
+	if not (MenuUtil and MenuUtil.CreateContextMenu) then
+		ns.Print("To skip " .. name .. ": click it, then Skip. To ignore it permanently: /des ignore " .. row.id
+			.. ". /des ignored lists both, to undo them.")
+		return
+	end
+	MenuUtil.CreateContextMenu(owner, function(_, root)
+		root:CreateTitle(name)
+		local skip = root:CreateButton("Skip for now", function()
+			ns.SkipRow(row)
+			UI.Update()
+			UI.UpdateIgnored()
+		end)
+		if row == ns.B.row and ns.B.state == "BUYING" and skip.SetEnabled then skip:SetEnabled(false) end
+		if skip.SetTooltip then
+			skip:SetTooltip(MenuTip("Skip for now", "Off the list for an hour, unless a listing cheaper than now turns up. The Ignored button undoes it."))
+		end
+		local ignore = root:CreateButton("Ignore permanently", function()
+			ns.Print(name .. " will be ignored from now on. The Ignored button (or /des ignored) undoes it.")
+			ns.IgnoreItem(row.id, name)
+			UI.Update()
+			UI.UpdateIgnored()
+		end)
+		if ignore.SetTooltip then
+			ignore:SetTooltip(MenuTip("Ignore permanently", "Never listed or bought again, on any visit, until you undo it with the Ignored button."))
+		end
+		if root.CreateDivider then root:CreateDivider() end
+		root:CreateButton("Ignored and skipped items...", function() UI.ShowIgnored() end)
+	end)
+end
+
 local function OnRowClick(self, button)
 	UI.ClearFocus()
 	local row = self.row
 	if not row then return end
 	if button == "RightButton" then
-		ns.Print(ns.RowName(row) .. " will be ignored from now on (/des unignore " .. row.id .. " to undo).")
-		ns.IgnoreItem(row.id)
-	else
-		ns.B.Select(row)
+		UI.RowMenu(self, row)
+		return
 	end
+	ns.B.Select(row)
 	UI.Update()
 end
 
@@ -385,6 +427,12 @@ local function Build()
 		SimpleTooltip(self, "Profit statistics", "What you paid against what your disenchants really gave.", "/des stats")
 	end)
 	frame.statsButton:SetScript("OnLeave", HideTooltip)
+	frame.ignoredButton = MakeButton("Ignored", 70, 486)
+	frame.ignoredButton:SetScript("OnClick", function() UI.ClearFocus() UI.ToggleIgnored() end)
+	frame.ignoredButton:SetScript("OnEnter", function(self)
+		SimpleTooltip(self, "Ignored and skipped items", "What you skipped or ignored, each with Undo to bring it back. Right-click a row to skip it or ignore it.", "/des ignored")
+	end)
+	frame.ignoredButton:SetScript("OnLeave", HideTooltip)
 
 	------------------------------------------------------------------
 	-- Settings strip
@@ -957,4 +1005,152 @@ function UI.Update()
 	else
 		strip:Hide()
 	end
+end
+
+----------------------------------------------------------------------
+-- Ignored and skipped items, each with Undo
+----------------------------------------------------------------------
+
+local Kit = ns.Kit
+local IG_W, IG_ROWS, IG_ROW_H, IG_TOP = 520, 12, 20, 50
+local ig, igLines, igOffset = nil, {}, 0
+
+local function IgnoredRows()
+	local out = {}
+	for _, e in ipairs(ns.SkippedList()) do
+		out[#out + 1] = { kind = "skip", ks = e.ks, id = e.id, name = e.name, price = e.price,
+			what = string.format("Skipped at %s, %d min left", ns.Money(e.price), math.max(1, math.ceil(e.left / 60))) }
+	end
+	for _, e in ipairs(ns.IgnoredList()) do
+		out[#out + 1] = { kind = "ignore", id = e.id, name = e.name,
+			what = e.at and ("Ignored permanently, since " .. date("%d %b", e.at)) or "Ignored permanently" }
+	end
+	return out
+end
+
+local function ShowIgnoredTip(self)
+	local e = self.entry
+	if not e then return end
+	GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+	if not (e.id and pcall(GameTooltip.SetHyperlink, GameTooltip, "item:" .. e.id)) then
+		GameTooltip:SetText(e.name, 1, 1, 1)
+	end
+	GameTooltip:AddLine(" ")
+	if e.kind == "skip" then
+		GameTooltip:AddLine("Skipped: back on the list after an hour, or sooner if a listing cheaper than "
+			.. ns.Money(e.price) .. " turns up. Undo brings it back now.", 1, 0.82, 0, true)
+	else
+		GameTooltip:AddLine("Ignored permanently: never listed or bought until you press Undo.", 1, 0.82, 0, true)
+	end
+	GameTooltip:Show()
+end
+
+-- Undo a skip or an ignore, and say what happens to the item now.
+function UI.Undo(e)
+	if not e then return end
+	if e.kind == "skip" then
+		local row = ns.Unskip(e.ks)
+		if row and row.alive then
+			ns.Print(e.name .. " is no longer skipped: it is back on the list.")
+		elseif row then
+			ns.Print(e.name .. " is no longer skipped, but at its last price it does not pass your limits"
+				.. (row.near and " (it is listed greyed)." or "."))
+		else
+			ns.Print(e.name .. " is no longer skipped: it comes back with the next scan.")
+		end
+	elseif ns.Unignore(e.id) then
+		ns.Print(e.name .. " is no longer ignored: it comes back with the next scan.")
+	end
+	UI.Update()
+	UI.UpdateIgnored()
+end
+
+local function BuildIgnored()
+	local f = Kit.Window("DESniperIgnoredFrame", IG_W, IG_TOP + 14 + IG_ROWS * IG_ROW_H + 34,
+		"Ignored and skipped items", "ignoredPos")
+	f.intro = Kit.Text(f, "GameFontDisableSmall")
+	f.intro:SetPoint("TOPLEFT", 12, -30)
+	f.intro:SetWidth(IG_W - 24)
+	f.intro:SetText("Right-click an item in the sniper list to skip or ignore it. Undo brings it back.")
+	local _, lines = Kit.Table(f, {
+		{ id = "name", x = 12, w = 200, title = "Item" },
+		{ id = "what", x = 216, w = 230, title = "" },
+	}, IG_TOP, IG_ROWS, IG_ROW_H, IG_W - 12)
+	for _, l in ipairs(lines) do
+		local b = Kit.Button(l, "Undo", 56, IG_W - 74, -1)
+		b:SetHeight(18)
+		b:SetScript("OnClick", function() UI.Undo(l.entry) end)
+		l.undo = b
+		l:SetScript("OnEnter", ShowIgnoredTip)
+		l:SetScript("OnLeave", HideTooltip)
+	end
+	igLines = lines
+	UI.ignoredLines = lines -- for the tests
+	f.empty = Kit.Text(f, "GameFontDisableSmall")
+	f.empty:SetPoint("TOPLEFT", 12, -(IG_TOP + 20))
+	f.empty:SetText("Nothing is skipped or ignored.")
+	f.foot = Kit.Text(f, "GameFontDisableSmall")
+	f.foot:SetPoint("BOTTOMLEFT", 12, 12)
+	f:EnableMouseWheel(true)
+	f:SetScript("OnMouseWheel", function(_, delta)
+		igOffset = igOffset - delta
+		UI.UpdateIgnored()
+	end)
+	local since = 0
+	f:SetScript("OnUpdate", function(_, elapsed)
+		since = since + (elapsed or 0)
+		if since < 2 then return end
+		since = 0
+		UI.UpdateIgnored()
+	end)
+	return f
+end
+
+function UI.UpdateIgnored()
+	if not (ig and ig:IsShown()) then return end
+	local list = IgnoredRows()
+	igOffset = math.max(0, math.min(igOffset, #list - IG_ROWS))
+	local skips = 0
+	for _, e in ipairs(list) do
+		if e.kind == "skip" then skips = skips + 1 end
+	end
+	for i, l in ipairs(igLines) do
+		local e = list[igOffset + i]
+		l.entry = e
+		if e then
+			l.cells.name:SetText(e.name)
+			l.cells.what:SetText(e.what)
+			if e.kind == "skip" then
+				l.cells.what:SetTextColor(0.6, 0.8, 1)
+			else
+				l.cells.what:SetTextColor(1, 0.6, 0.3)
+			end
+			l:Show()
+		else
+			l:Hide()
+		end
+	end
+	if #list == 0 then ig.empty:Show() else ig.empty:Hide() end
+	ig.foot:SetText(string.format("%d skipped, %d ignored%s", skips, #list - skips,
+		(#list > IG_ROWS) and " - scroll for more" or ""))
+end
+
+function UI.ShowIgnored()
+	if not ig then ig = BuildIgnored() end
+	igOffset = 0
+	ig:Place(0, 60)
+	ig:Show()
+	UI.UpdateIgnored()
+end
+
+function UI.HideIgnored()
+	if ig then ig:Hide() end
+end
+
+function UI.ToggleIgnored()
+	if ig and ig:IsShown() then UI.HideIgnored() else UI.ShowIgnored() end
+end
+
+function UI.IgnoredShown()
+	return ig ~= nil and ig:IsShown() and true or false
 end
