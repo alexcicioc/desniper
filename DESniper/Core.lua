@@ -10,7 +10,7 @@
 
 local ADDON, ns = ...
 
-ns.version = "0.12.0"
+ns.version = "0.12.1"
 
 local floor, min, max, abs = math.floor, math.min, math.max, math.abs
 
@@ -635,6 +635,14 @@ local function Now() return GetTime() end
 -- that does come late is still taken (Q.late).
 local MAT_WAIT, SEARCH_WAIT, BID_WAIT = 2, 3, 3
 
+-- The client now and then ignores a query outright: no event, no answer.
+-- Asked again 2 s later, a material is always answered - but a material
+-- asked straight after that second try's answer was ignored 81% of the time
+-- (6% otherwise), so one miss became a chain of them. After a second try's
+-- answer the next material lookup waits RETRY_GAP; other queries do not
+-- (they went through after a second try every time).
+local RETRY_GAP = 2
+
 -- What the client did after one of our messages went out: its throttle
 -- events (queued, sent, answered, dropped, ready) and answers that were not
 -- the one awaited, each with the seconds since. Logged with an answer that
@@ -748,6 +756,13 @@ function Q.Pump()
 	end
 	if not index and Q.list[1] and not (ns.B and ns.B.Holds and ns.B.Holds()) then index = 1 end
 	if not index then return end
+	-- a material lookup right after a second try's answer waits (RETRY_GAP)
+	if Q.list[index].kind == "mat" and Q.gapUntil then
+		if Now() < Q.gapUntil then
+			Q.gapHeld = true
+			return
+		end
+	end
 	if not C_AuctionHouse.IsThrottledMessageSystemReady() then return end
 	r = table.remove(Q.list, index)
 	r.tries = (r.tries or 0) + 1
@@ -756,6 +771,12 @@ function Q.Pump()
 	Q.active = r
 	-- answers are logged with what they brought; only retries are worth a line here
 	if r.tries > 1 then Debug("again: %s %s (try %d)", tostring(r.kind), tostring(r.label or ""), r.tries) end
+	if r.kind == "mat" and Q.gapUntil then
+		if Q.gapHeld then
+			Debug("spacing: mat %s sent %.1f s after the answer to a second try", tostring(r.label or ""), Now() - Q.gapFrom)
+		end
+		Q.gapUntil, Q.gapHeld = nil, false
+	end
 	Q.sending = true -- so the query hooks know this one is ours
 	local ok, err = pcall(r.send)
 	Q.sending = false
@@ -812,6 +833,9 @@ function Q.OnEvent(event, ...)
 	if r and r.match(event, ...) then
 		Q.active = nil
 		ForgetLate(r, event, ...)
+		if r.kind == "mat" and (r.tries or 1) > 1 then
+			Q.gapFrom, Q.gapUntil, Q.gapHeld = Now(), Now() + RETRY_GAP, false
+		end
 		local secs = Now() - (r.sentAt or Now())
 		NoteAnswer(r.kind, secs)
 		Q.lastSecs = secs
@@ -1827,6 +1851,7 @@ function ns.StopWork()
 	ns.StopScan()
 	Q.Clear()
 	Q.active = nil
+	Q.gapUntil, Q.gapHeld = nil, false
 	MatPass.left = 0
 	MatPass.id = MatPass.id + 1
 	if B.state ~= "BUYING" then
@@ -1855,7 +1880,10 @@ ns.PAUSE_SECONDS = PAUSE_SECONDS
 local FOREIGN = {
 	SendBrowseQuery = "browse", SearchForFavorites = "browse", SearchForItemKeys = "browse",
 	SendSearchQuery = "item", SendSellSearchQuery = "item",
-	ReplicateItems = "other", QueryOwnedAuctions = "other", QueryBids = "other",
+	ReplicateItems = "other",
+	-- Blizzard's Auctions tab reloads your auctions and bids by itself while
+	-- it is open, after every purchase: no search results change, so no pause.
+	QueryOwnedAuctions = "own", QueryBids = "own",
 	-- RequestMoreBrowseResults is left out on purpose: Blizzard's window
 	-- sends it by itself while it shows this addon's own browse results.
 }
@@ -1873,6 +1901,10 @@ end
 
 local function OnForeignQuery(name)
 	if not ns.ahOpen then return end
+	if FOREIGN[name] == "own" then
+		Debug("someone else's query: %s (your auctions or bids: no pause)", name)
+		return
+	end
 	ns.userAt = Now()
 	Debug("someone else's query: %s", name)
 	if FOREIGN[name] == "browse" then

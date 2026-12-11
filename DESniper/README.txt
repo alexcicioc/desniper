@@ -1,4 +1,4 @@
-DE Sniper 0.12.0 - for WoW Forever (client 1.60.1)
+DE Sniper 0.12.1 - for WoW Forever (client 1.60.1)
 
 Finds auction house gear that is worth more disenchanted than it costs, and
 buys it one key press at a time, inside the margin you set.
@@ -254,6 +254,11 @@ TIMING
   and timeouts if any. If quick checks do not work on this client it says
   so. /des timing prints the details per kind of query.
 
+  Now and then the auction house ignores a query: no answer at all. A
+  material price is then asked again after 2 seconds, and the next
+  material waits 2 seconds more - asked straight away, it was usually
+  ignored too, so one miss turned into a run of them.
+
 SHARING THE AUCTION HOUSE
   The auction house answers one query at a time, with a limit on how fast,
   and Blizzard's window shows the results of whatever was queried last -
@@ -267,6 +272,8 @@ SHARING THE AUCTION HOUSE
     dropped, and nothing is sent until 10 seconds after the last search.
     The status line counts it down. Pressing Buy, clicking a row, Accept,
     Skip or Scan goes on at once.
+  * Blizzard's Auctions tab reloading your auctions and bids (it does after
+    every purchase while it is open) is not a search: no pause.
   * After the auction house opens, auto refresh waits 4 seconds before its
     first scan, and longer while the auction house loads your favorites.
   If another addon keeps searching on its own (a second sniper, say), DE

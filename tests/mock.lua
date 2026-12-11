@@ -541,6 +541,7 @@ function Mock.reset()
 	AH.commodities = {}   -- [itemID] = { { unitPrice, quantity }, ... }
 	AH.browseOverride = {} -- [keystring] = stale min price the browse reports
 	AH.noAnswer = {}      -- [itemID] = true: searches for it never answer
+	AH.ignore = {}        -- [itemID] = n: the client ignores the next n searches for it (no event at all)
 	AH.slow = {}          -- [itemID] = seconds: its searches are answered that late
 	AH.bidSilent = false  -- true: purchases get no answer at all
 	AH.bidLatency = nil   -- seconds until a purchase is answered (default: latency)
@@ -730,8 +731,14 @@ end
 function C_AuctionHouse.SendSearchQuery(key, sorts, separateOwnerItems)
 	assert(type(key) == "table" and key.itemID, "SendSearchQuery needs an item key")
 	assert(type(sorts) == "table", "SendSearchQuery needs a sorts table")
-	throttle("search", key.itemID)
 	local id = key.itemID
+	if (AH.ignore[id] or 0) > 0 then
+		-- as the real client does now and then: not queued, not sent, no answer
+		AH.ignore[id] = AH.ignore[id] - 1
+		AH.log[#AH.log + 1] = { kind = "search", detail = id, at = clock, ignored = true }
+		return
+	end
+	throttle("search", key.itemID)
 	if AH.noAnswer[id] then return end
 	local delay = AH.slow[id] or AH.latency or 0.2
 	if AH.commodities[id] then
@@ -786,6 +793,16 @@ end
 function GetMoney() return AH.money end
 
 function C_AuctionHouse.SupportsCopperValues() return AH.copper ~= false end
+
+-- Blizzard's Auctions tab reloads your auctions and bids with these.
+function C_AuctionHouse.QueryOwnedAuctions(sorts)
+	throttle("owned")
+	respond(AH.latency or 0.2, function() end)
+end
+function C_AuctionHouse.QueryBids(sorts, auctionIDs)
+	throttle("bids")
+	respond(AH.latency or 0.2, function() end)
+end
 
 function C_AuctionHouse.PostCommodity(item, duration, quantity, unitPrice)
 	AH.log[#AH.log + 1] = { kind = "post", detail = item and item.itemID, quantity = quantity, price = unitPrice, at = clock }

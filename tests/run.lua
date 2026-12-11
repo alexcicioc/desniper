@@ -3431,5 +3431,70 @@ scenario("the Sell tab says when three lesser essences fetch more as a greater",
 	check(not lines[#lines]:find("splits into", 1, true), "a greater one is worth more whole here")
 end)
 
+-- Searches the client was asked for an item since a point in the mock's
+-- log, and when each went out (ignored ones included).
+local function searchesFor(id, from)
+	local at = {}
+	for i = (from or 0) + 1, #Mock.AH.log do
+		local e = Mock.AH.log[i]
+		if e.kind == "search" and e.detail == id then at[#at + 1] = e.at end
+	end
+	return #at, at
+end
+
+scenario("after a material's second try, the next material lookup waits 2 s", function()
+	world()
+	local ns = start()
+	scan(ns)
+	Mock.advance(5)
+	local mark = #Mock.AH.log
+	check(ns.StartMats({ SOUL, G_ASTRAL }), "re-pricing starts")
+	Mock.advance(1)
+	local _, soul = searchesFor(SOUL, mark)
+	local _, astral = searchesFor(G_ASTRAL, mark)
+	check(soul[1] and astral[1] and astral[1] - soul[1] < 0.6, "with no miss, one goes out after the other at once")
+	check(not logHas(ns, "spacing:"), "nothing held")
+
+	mark = #Mock.AH.log
+	Mock.AH.ignore[SOUL] = 1 -- the client ignores Soul Dust once
+	check(ns.StartMats({ SOUL, G_ASTRAL, L_GLIM }), "re-pricing starts again")
+	Mock.advance(3)
+	eq(searchesFor(SOUL, mark), 2, "Soul Dust asked twice: ignored, then answered")
+	check(logHas(ns, "timeout: mat 11083, no answer in 2."), "the first try timed out after 2 s")
+	eq(searchesFor(G_ASTRAL, mark), 0, "the next material waits")
+	Mock.advance(3)
+	_, soul = searchesFor(SOUL, mark)
+	_, astral = searchesFor(G_ASTRAL, mark)
+	check(astral[1] and astral[1] - soul[2] >= 2, "until 2 s after Soul Dust's second try")
+	eq(searchesFor(L_GLIM, mark), 1, "and the one after it goes out at once")
+	check(logHas(ns, "spacing: mat 11082 sent 2."), "the log says so")
+	eq(ns.sdb.mats[G_ASTRAL].misses or 0, 0, "nothing counted as a miss")
+
+	-- only material lookups wait: a scan's first page goes out during the gap
+	mark = #Mock.AH.log
+	Mock.AH.ignore[SOUL] = 1
+	check(ns.StartMats({ SOUL }), "one material")
+	Mock.advance(2.6)
+	eq(searchesFor(SOUL, mark), 2, "answered on its second try")
+	local browse = Mock.calls("browse")
+	check(ns.StartScan(), "a scan starts during the gap")
+	Mock.advance(0.5)
+	check(Mock.calls("browse") > browse, "its first page is not held")
+end)
+
+scenario("Blizzard's Auctions tab reloading your auctions does not pause the addon", function()
+	world()
+	local ns = start()
+	Mock.advance(1)
+	userQuery(function() C_AuctionHouse.QueryOwnedAuctions({}) end)
+	check(not ns.Paused(), "your auctions reloaded: no pause")
+	check(logHas(ns, "someone else's query: QueryOwnedAuctions (your auctions or bids: no pause)"), "the log has it")
+	userQuery(function() C_AuctionHouse.QueryBids({}, {}) end)
+	check(not ns.Paused(), "nor for your bids")
+	Mock.advance(1)
+	userQuery(function() C_AuctionHouse.SendSearchQuery(C_AuctionHouse.MakeItemKey(1003), {}, false) end)
+	check(ns.Paused(), "a search of yours still pauses")
+end)
+
 io.write(string.format("%d checks passed, %d failed\n", passed, failed))
 TEST_FAILED = failed
