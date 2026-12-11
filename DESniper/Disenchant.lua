@@ -60,19 +60,91 @@ function D.Skill()
 	return info.rank + (info.modifier or 0)
 end
 
--- The name of a buff from an Arcane Salvager, if you have one.
+-- The Arcane Salvager's buff. On Forever it is "Boosted Disenchanting":
+-- "Disenchanting boosted from time spent near Arcane Salvager. While near
+-- Arcane Salvager, chance of bonus disenchanting output is increased."
+-- Found by that name (or "Salvager" in a name), then by the spell id it had
+-- (saved: db.salvagerSpell), which works in any language.
+local SALVAGER_NAMES = { "boosted disenchant", "salvag" }
+
+local function IsSalvagerAura(a)
+	local id = a.spellId
+	if id and ns.db.salvagerSpell and id == ns.db.salvagerSpell then return true end
+	if type(a.name) ~= "string" then return false end
+	local name = string.lower(a.name)
+	for i = 1, #SALVAGER_NAMES do
+		if string.find(name, SALVAGER_NAMES[i], 1, true) then return true end
+	end
+	return false
+end
+
+-- The Arcane Salvager's buff if you have it: its name, then its aura data.
+-- Anything the client will not let an addon read (secret, in combat) is
+-- passed over.
 function D.SalvagerBuff()
 	if not (C_UnitAuras and C_UnitAuras.GetBuffDataByIndex) then return nil end
 	for i = 1, 40 do
 		local ok, a = pcall(C_UnitAuras.GetBuffDataByIndex, "player", i)
 		if not ok or not a then break end
-		if type(a.name) == "string" and string.find(string.lower(a.name), "salvag", 1, true) then return a.name end
+		local okm, match = pcall(IsSalvagerAura, a)
+		if okm and match then return a.name, a end
 	end
 	return nil
 end
 
+-- What the log says about the buff: its spell, stacks, how long it lasts and
+-- its values (how much it adds is not published).
+local function BuffText(name, a)
+	local points = {}
+	if type(a.points) == "table" then
+		for i = 1, #a.points do points[#points + 1] = tostring(a.points[i]) end
+	end
+	local ends = (a.expirationTime or 0) > 0 and string.format("%.0f s left of %.0f", a.expirationTime - Now(), a.duration or 0) or "no end"
+	return string.format("%s (spell %s), %d stacks, %s, values %s", tostring(name), tostring(a.spellId),
+		a.applications or 0, ends, (#points > 0) and table.concat(points, " ") or "none")
+end
+
+-- Keep the buff's spell id, to know it in any language. A value the client
+-- keeps secret is not kept.
+local function KeepSpell(a)
+	local id = a.spellId
+	local secret = rawget(_G, "issecretvalue")
+	if type(id) == "number" and not (secret and secret(id)) and ns.db.salvagerSpell ~= id then
+		ns.db.salvagerSpell = id
+	end
+end
+
+-- Watch the buff come and go: log it, keep its spell id, and take back a
+-- tick of "At an Arcane Salvager" by hand once the buff says so - it would
+-- stay on after you leave. Returns the buff's name while you have it.
+function D.CheckSalvager()
+	local db = ns.db
+	if not db then return nil end -- before the saved settings are loaded
+	local name, a = D.SalvagerBuff()
+	local here = name ~= nil
+	if here ~= D.salvHere then
+		D.salvHere = here
+		D.dirty = true
+		if here then
+			local ok, text = pcall(BuffText, name, a)
+			ns.Debug("salvager buff: %s", ok and text or "details not readable")
+			pcall(KeepSpell, a)
+		elseif D.salvSeen then
+			ns.Debug("salvager buff gone")
+		end
+		D.salvSeen = D.salvSeen or here
+	end
+	if here and db.atSalvager then
+		db.atSalvager = false
+		ns.Print("Found the Arcane Salvager's buff (" .. tostring(name) .. "): \"At an Arcane Salvager\" in the disenchant window "
+			.. "now ticks itself while you have it and unticks when it ends, so you need not tick it by hand.")
+	end
+	D.salvName = name
+	return name
+end
+
 function D.AtSalvager()
-	return D.SalvagerBuff() ~= nil or (ns.db and ns.db.atSalvager) or false
+	return D.CheckSalvager() ~= nil or (ns.db and ns.db.atSalvager) or false
 end
 
 function D.SpellName()
@@ -485,7 +557,7 @@ local function Build()
 	f.salv = Kit.Check(f, "At an Arcane Salvager", 170, -64, function(self)
 		ns.db.atSalvager = self:GetChecked() and true or false
 		D.Refresh()
-	end, "Tick it while you disenchant at a Salvager, so the statistics can tell those disenchants apart and measure what it really adds. It is ticked for you while you have a buff with Salvager in its name.")
+	end, "Ticks itself while you have Boosted Disenchanting, the buff you get near an Arcane Salvager, so the statistics can tell those disenchants apart and measure what it really adds. Tick it by hand only for a Salvager whose buff is not recognised; it unticks itself once the buff shows.")
 	f.salvNote = Kit.Text(f, "GameFontDisableSmall")
 	f.salvNote:SetPoint("LEFT", f.salv.label, "RIGHT", 6, 0)
 	f.sell = Kit.Button(f, "When to sell", 100, WIDTH - 110, -64)
@@ -551,7 +623,8 @@ function D.Update()
 	if not f or not f:IsShown() then return end
 	local db = ns.db
 	local skill = D.skill
-	local buff = D.SalvagerBuff()
+	local buff = D.salvName
+	if D.salvHere == nil then buff = D.CheckSalvager() end
 	f.skill:SetText((skill and ("Enchanting " .. skill) or "") .. (db.dekey and ("   key: " .. db.dekey) or ""))
 	f.bound:SetChecked(db.deBound and true or false)
 	f.salv:SetChecked((db.atSalvager or buff) and true or false)
@@ -776,7 +849,14 @@ function D.OnEvent(event, ...)
 	elseif event == "SKILL_LINES_CHANGED" then
 		D.dirty = true
 	elseif event == "UNIT_AURA" then
-		if (...) == "player" then D.dirty = true end
+		local unit, info = ...
+		if unit == "player" then
+			D.dirty = true
+			-- the Salvager's buff only comes or goes with an aura added or removed
+			if type(info) ~= "table" or info.isFullUpdate or info.addedAuras or info.removedAuraInstanceIDs then
+				D.CheckSalvager()
+			end
+		end
 	end
 end
 

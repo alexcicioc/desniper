@@ -10,7 +10,7 @@
 
 local ADDON, ns = ...
 
-ns.version = "0.14.0"
+ns.version = "0.14.1"
 
 local floor, min, max, abs = math.floor, math.min, math.max, math.abs
 

@@ -1,4 +1,4 @@
-DE Sniper 0.14.0 - for WoW Forever (client 1.60.1)
+DE Sniper 0.14.1 - for WoW Forever (client 1.60.1)
 
 Finds auction house gear that is worth more disenchanted than it costs, and
 buys it one key press at a time, inside the margin you set.
@@ -175,8 +175,11 @@ DISENCHANT WINDOW (replaces Disenchantry)
     never offered again (/des keep lists them, /des unkeep <item> undoes it).
   * Soulbound items are left out unless you tick "Soulbound items too".
   * Items above your Enchanting skill go to the bottom and are skipped.
-  * "At an Arcane Salvager": tick it while you disenchant at one. It ticks
-    itself while you have a buff with "Salvager" in its name.
+  * "At an Arcane Salvager" ticks itself while you have Boosted
+    Disenchanting, the buff you get near a Salvager, and unticks when it
+    ends, so every disenchant is marked right for the statistics. Tick it by
+    hand only if your Salvager's buff is not recognised; it unticks itself
+    once the buff shows.
   * When to sell (top right): what you bought, its materials then and now,
     and the hours they sell for most (see WHEN TO SELL).
   Items you buy arrive in your mailbox first; take them out to see them here.

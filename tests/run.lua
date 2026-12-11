@@ -3855,5 +3855,54 @@ scenario("the Salvager adds half a unit to each dust and essence stack of a gree
 	check(near(units(2, "armor", 18), units(2, "armor", 18, "salvager")), "ticked: with it")
 end)
 
+scenario("the Arcane Salvager's buff, Boosted Disenchanting, ticks the box by itself", function()
+	local ns = boughtSome()
+	for _ = 1, 3 do Mock.give(1001) end
+	ns.db.atSalvager = true -- ticked by hand, as before this version
+	ns.D.Show()
+	check(DESniperDEFrame.salv:GetChecked(), "ticked by hand")
+	-- near the Salvager, the buff shows up
+	Mock.buffs = { { name = "Boosted Disenchanting", spellId = 1234567, applications = 0, duration = 0, expirationTime = 0, points = { 25 } } }
+	Mock.printed = {}
+	Mock.fire("UNIT_AURA", "player", { addedAuras = { Mock.buffs[1] } })
+	eq(ns.db.atSalvager, false, "the tick by hand is taken back")
+	check(said("Found the Arcane Salvager's buff (Boosted Disenchanting)"), "and the chat says why")
+	eq(ns.db.salvagerSpell, 1234567, "its spell is kept")
+	check(logHas(ns, "salvager buff: Boosted Disenchanting (spell 1234567), 0 stacks, no end, values 25"), "logged with what it holds")
+	ns.D.Update()
+	check(DESniperDEFrame.salv:GetChecked(), "the box ticks itself")
+	check((DESniperDEFrame.salvNote:GetText() or ""):find("Boosted Disenchanting", 1, true), "naming the buff")
+	-- a disenchant there is marked
+	local it = ns.D.next
+	Mock.deResults[it.id] = { [SOUL_ID] = 3 }
+	DESniperDisenchantButton:Click()
+	Mock.advance(2)
+	eq(ns.db.des[#ns.db.des].salv, true, "disenchanted at the Salvager")
+	-- an aura that only changes is no reason to look again
+	Mock.fire("UNIT_AURA", "player", { updatedAuraInstanceIDs = { 7 } })
+	-- walking away: the buff ends
+	Mock.buffs = {}
+	Mock.fire("UNIT_AURA", "player", { removedAuraInstanceIDs = { 7 } })
+	check(logHas(ns, "salvager buff gone"), "logged")
+	ns.D.Update()
+	check(not DESniperDEFrame.salv:GetChecked(), "the box unticks itself")
+	it = ns.D.next
+	Mock.deResults[it.id] = { [SOUL_ID] = 2 }
+	DESniperDisenchantButton:Click()
+	Mock.advance(2)
+	eq(ns.db.des[#ns.db.des].salv, nil, "a disenchant away from it is not marked")
+	-- in another language: known by its spell
+	Mock.buffs = { { name = "Desencantamiento potenciado", spellId = 1234567 } }
+	Mock.fire("UNIT_AURA", "player")
+	ns.D.Update()
+	check(DESniperDEFrame.salv:GetChecked(), "found by its spell id")
+	-- a buff whose details the client keeps to itself: passed over, no error
+	Mock.buffs = { setmetatable({}, { __index = function() error("secret") end }) }
+	Mock.fire("UNIT_AURA", "player")
+	ns.D.Update()
+	check(not DESniperDEFrame.salv:GetChecked(), "not taken for the Salvager's")
+	Mock.buffs = {}
+end)
+
 io.write(string.format("%d checks passed, %d failed\n", passed, failed))
 TEST_FAILED = failed
