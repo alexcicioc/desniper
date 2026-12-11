@@ -9,7 +9,8 @@ and keeps track of what that really earned.
   enchanting material prices (after the 5% AH cut), all priced first on
   every visit, with how each price was taken one hover away; minimum
   margin, minimum profit and price cap, most profitable first, a live check
-  before every purchase, colours when a price climbs, the latest purchases.
+  before every purchase, colours when a price climbs, Accept and Skip under
+  the item being bought (only when they apply), the latest purchases.
 - **Auto refresh**: quick checks of everything on the list, background full
   scans whose pages update the list as they arrive, material prices
   refreshed before they go stale, and a line showing how fast the auction
@@ -24,7 +25,10 @@ and keeps track of what that really earned.
   Magic Essence).
 - **When to sell**: what you bought and have not disenchanted, its
   materials' lowest asks then and now, an alert at the auction house when
-  they are up, and which hours of the day your materials sell for most.
+  they are up, and which hours of the day your materials sell for most. In
+  the auction house's Sell tab, a panel for the material in the slot:
+  whether to sell now, a suggested price (one click puts it in the price
+  box), and whether three lesser essences fetch more as one greater.
 - **Item tooltips**: what any item disenchants into, each material with its
   chance, quantity and price, and the expected value, like Disenchantry's.
 - **A log** of what the auction house answers (timings, timeouts and what

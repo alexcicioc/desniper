@@ -601,6 +601,416 @@ function Sell.ShortText()
 end
 
 ----------------------------------------------------------------------
+-- Selling a material at the auction house
+--
+-- With an enchanting material in the Sell tab of Blizzard's auction house
+-- window, a panel under that window says whether now is a good time to
+-- sell it and suggests a price: who sells it for how much right now, its
+-- usual price (the median of its hourly prices of the last days), the
+-- hours it usually sells for most, and whether three lesser essences fetch
+-- more as one greater (or the other way round). "Use this price" puts the
+-- suggestion in Blizzard's price box. The listings are the ones Blizzard's
+-- window asks for when the item goes in: the panel sends no query.
+----------------------------------------------------------------------
+
+local USUAL_DAYS, USUAL_MIN = 7, 4    -- usual price: the median of 7 days' hourly prices (at least 4 of them)
+local DEPTH_MIN, DEPTH_SHARE = 20, 0.02 -- the market's price: where 20 units, or 2% of all listed, are on sale
+local CHEAP = 0.95                    -- listings under 95% of that are a few cheap ones that sell first anyway
+local GOOD, LOW, WAIT = 3, -5, 3      -- the advice, in %: above usual, below usual, a better hour
+local TAB_W = 440
+
+local isMat = {}
+for i = 1, #ns.MAT_ORDER do isMat[ns.MAT_ORDER[i]] = true end
+Sell.IsMat = isMat
+
+local tab = { resultsAt = {} } -- the panel; tab.id: the material in the sell slot
+Sell.tab = tab
+
+-- A material's listings as the auction house last gave them: other
+-- sellers' units by price, cheapest first, and your own.
+function Sell.Offers(id)
+	local others, own = {}, { units = 0 }
+	local AH = C_AuctionHouse
+	local n = (AH and AH.GetNumCommoditySearchResults) and AH.GetNumCommoditySearchResults(id) or 0
+	for i = 1, n do
+		local r = AH.GetCommoditySearchResultInfo(id, i)
+		local qty = r and r.quantity or 0
+		if r and r.unitPrice and r.unitPrice > 0 and qty > 0 then
+			local mine = min(r.numOwnerItems or 0, qty)
+			if qty > mine then others[#others + 1] = { price = r.unitPrice, qty = qty - mine } end
+			if mine > 0 then
+				own.units = own.units + mine
+				own.price = min(own.price or r.unitPrice, r.unitPrice)
+			end
+		end
+	end
+	table.sort(others, function(a, b) return a.price < b.price end)
+	return others, own
+end
+
+-- Its usual price: the median of its hourly prices (Sell.RecordPrice) of
+-- the last USUAL_DAYS days, or of all kept days when those are too few.
+function Sell.Usual(id)
+	local h = ns.sdb and ns.sdb.hours and ns.sdb.hours[id]
+	if not h then return nil, 0 end
+	local now, n = floor(time() / HOUR), 0
+	for _ in pairs(h) do n = n + 1 end
+	for _, days in ipairs({ USUAL_DAYS, KEEP_DAYS }) do
+		local list = {}
+		for slot, price in pairs(h) do
+			if slot > now - days * 24 then list[#list + 1] = price end
+		end
+		if #list >= USUAL_MIN then
+			return { price = floor(ns.Median(list) + 0.5), hours = #list, days = days }, n
+		end
+	end
+	return nil, n
+end
+
+-- Prices go up in steps of 1c, or of 1s where the auction house takes no copper.
+local function Step()
+	local AH = C_AuctionHouse
+	if AH and AH.SupportsCopperValues and not AH.SupportsCopperValues() then return 100 end
+	return 1
+end
+
+local function Under(price, step)
+	local p = price - step
+	if step > 1 then p = floor(p / step) * step end
+	return (p >= step) and p or price
+end
+
+-- The price to list at, and why:
+--   under   1c under the cheapest listing
+--   cheap   1c under the cheapest of the rest: the very cheapest are a few
+--           units far under it, which sell first whatever you do
+--   own     the same as your own listing, already in front of the rest
+--   usual / last   nobody else sells it: its usual price, or the last seen
+function Sell.Suggest(id, others, own)
+	local step = Step()
+	if #others == 0 then
+		if own.price then return { price = own.price, why = "own", alone = true, step = step } end
+		local usual = Sell.Usual(id)
+		local m = ns.sdb.mats[id]
+		local price, why = usual and usual.price, "usual"
+		if not price then price, why = m and m.price, "last" end
+		if not price then return nil end
+		if step > 1 then price = max(floor(price / step) * step, step) end
+		return { price = price, why = why, step = step }
+	end
+	local total = 0
+	for i = 1, #others do total = total + others[i].qty end
+	local need = max(DEPTH_MIN, math.ceil(total * DEPTH_SHARE))
+	local market, units = others[#others].price, 0
+	for i = 1, #others do
+		units = units + others[i].qty
+		if units >= need then
+			market = others[i].price
+			break
+		end
+	end
+	local target, cheap = others[#others], { units = 0 }
+	for i = 1, #others do
+		local o = others[i]
+		if o.price >= market * CHEAP then
+			target = o
+			break
+		end
+		cheap.units = cheap.units + o.qty
+		cheap.lo, cheap.hi = cheap.lo or o.price, o.price
+	end
+	local s = { target = target, cheap = cheap, total = total, step = step }
+	if own.price and own.price >= market * CHEAP and own.price <= target.price then
+		s.price, s.why = own.price, "own"
+	else
+		s.price, s.why = Under(target.price, step), (cheap.units > 0) and "cheap" or "under"
+	end
+	return s
+end
+
+-- Whether now is a good time to sell it, in a sentence, and its colour.
+-- `now`: what it sells for now.
+function Sell.Advice(id, now)
+	local usual = Sell.Usual(id)
+	local level = (usual and now and usual.price > 0) and (now / usual.price - 1) * 100 or nil
+	local hours = Sell.Hours({ id })
+	local ranked = Sell.Ranked(hours)
+	local hr = tonumber(date("%H", time()))
+	local cur = hours[hr]
+	local curPct = (cur and cur.days >= MIN_DAYS) and cur.pct or 0
+	local best = ranked[1]
+	if level and level >= GOOD then
+		return string.format("A good time to sell: %s above its usual price.", Signed(level):sub(2)), "ff40ff40"
+	end
+	if level and level <= LOW then
+		local tail = (best and best.pct > 0) and (" It usually sells best around " .. HourLabel(best.hour) .. ".") or ""
+		return string.format("Below its usual price (%s): hold it if you can.%s", Signed(level), tail), "ffff6060"
+	end
+	if best and best.hour ~= hr and best.pct - curPct >= WAIT then
+		return string.format("It usually sells for about %s more around %s: worth waiting if you can.",
+			Signed(best.pct - curPct):sub(2), HourLabel(best.hour)), "ffffd200"
+	end
+	if level then return "About its usual price: fine to sell now.", "ffffffff" end
+	return "No price history for it yet to tell: each hour at the auction house adds some.", "ffb0b0b0"
+end
+
+local function Ask(id)
+	local m = ns.sdb.mats[id]
+	return m and (m.manual or m.price)
+end
+
+-- Three lesser essences make one greater and one greater splits into three
+-- lesser: a line when the other form fetches 3% more, or nil.
+function Sell.ConvertNote(id, now)
+	if not now or now <= 0 then return nil end
+	local greater, lesser = ns.LESSER_TO_GREATER[id], ns.GREATER_TO_LESSER[id]
+	if greater then
+		local pg = Ask(greater)
+		if pg and pg / 3 >= now * 1.03 then
+			return string.format("Three of these make one %s, which sells for %s: %s each, %s more. Combine them before you sell.",
+				ns.MatName(greater), ns.Money(pg), ns.Money(floor(pg / 3)), Signed((pg / 3 / now - 1) * 100):sub(2))
+		end
+	elseif lesser then
+		local pl = Ask(lesser)
+		if pl and pl * 3 >= now * 1.03 then
+			return string.format("It splits into three %s at %s each, %s in all: %s more. Split it before you sell.",
+				ns.MatName(lesser), ns.Money(pl), ns.Money(pl * 3), Signed((pl * 3 / now - 1) * 100):sub(2))
+		end
+	end
+	return nil
+end
+
+-- The panel's text for a material, and the suggestion (nil when there is
+-- no price to suggest).
+function Sell.TabLines(id)
+	local others, own = Sell.Offers(id)
+	-- nothing to go on until the auction house answers Blizzard's search
+	local waiting = tab.resultsAt[id] == nil and #others == 0 and own.units == 0
+	local s = (not waiting) and Sell.Suggest(id, others, own) or nil
+	local cut = ns.db.cut or 0
+	local now = (s and s.target and s.target.price) or (others[1] and others[1].price) or Ask(id)
+	local lines = {}
+	local advice, color = Sell.Advice(id, now)
+	lines[1] = "|c" .. color .. advice .. "|r"
+
+	if waiting then
+		lines[#lines + 1] = "Reading its listings..."
+	elseif s then
+		local each = ns.Money(floor(s.price * (1 - cut / 100)))
+		local step = (s.step > 1) and "1s" or "1c"
+		local how
+		if s.why == "under" then
+			how = step .. " under the cheapest"
+		elseif s.why == "cheap" then
+			how = string.format("%s under %s: the %d at %s%s are far under the rest and sell first anyway", step,
+				ns.Money(s.target.price), s.cheap.units, ns.Money(s.cheap.lo),
+				(s.cheap.hi ~= s.cheap.lo) and ("-" .. ns.Money(s.cheap.hi)) or "")
+		elseif s.why == "own" then
+			how = s.alone and "the same as yours: only yours are listed" or "the same as yours, already in front of the rest"
+		elseif s.why == "usual" then
+			how = "its usual price: nobody else is selling it now"
+		else
+			how = "the last price seen: nobody else is selling it now"
+		end
+		lines[#lines + 1] = string.format("Suggested: |cffffffff%s|r each, %s. You get %s each after the %d%% cut.",
+			ns.Money(s.price), how, each, cut)
+	else
+		lines[#lines + 1] = "No price to suggest: nobody is selling it, and it has no price history."
+	end
+
+	local yours = (own.units > 0) and string.format(" Yours: %d at %s.", own.units, ns.Money(own.price)) or ""
+	if #others > 0 then
+		local parts, total = {}, 0
+		for i = 1, #others do
+			total = total + others[i].qty
+			if i <= 3 then parts[#parts + 1] = others[i].qty .. " at " .. ns.Money(others[i].price) end
+		end
+		lines[#lines + 1] = string.format("Cheapest now: %s - %d listed in all.%s", table.concat(parts, ", "), total, yours)
+	elseif not waiting then
+		lines[#lines + 1] = "Nobody else is selling it right now." .. yours
+	end
+
+	local usual, n = Sell.Usual(id)
+	if usual then
+		local vs = now and string.format(", now %s", Signed((now / usual.price - 1) * 100)) or ""
+		lines[#lines + 1] = string.format("Usual price: %s, the median of %d hourly prices of the last %d days%s.",
+			ns.Money(usual.price), usual.hours, usual.days, vs)
+	else
+		lines[#lines + 1] = string.format("Usual price: not known yet. It needs prices from %d hours at the auction house; %d so far.", USUAL_MIN, n)
+	end
+
+	local hours, ndays = Sell.Hours({ id })
+	local ranked = Sell.Ranked(hours)
+	local best = {}
+	for i = 1, min(3, #ranked) do
+		if ranked[i].pct > 0 then best[#best + 1] = HourLabel(ranked[i].hour) .. " " .. Signed(ranked[i].pct) end
+	end
+	local hr = tonumber(date("%H", time()))
+	local cur = hours[hr]
+	if #best > 0 then
+		local nowText = (cur and cur.days >= MIN_DAYS) and string.format("; now, %s: %s", HourLabel(hr), Signed(cur.pct)) or ""
+		lines[#lines + 1] = string.format("Sells best at %s against its day's usual price%s (from %d days).",
+			table.concat(best, ", "), nowText, ndays)
+	else
+		lines[#lines + 1] = string.format("Best hours: not known yet. An hour of the day counts once it has prices from %d days; %d so far.",
+			MIN_DAYS, ndays)
+	end
+
+	local convert = Sell.ConvertNote(id, now)
+	if convert then lines[#lines + 1] = convert end
+	return lines, s, others, own
+end
+
+local function SellFrame()
+	local ah = AuctionHouseFrame
+	return ah and ah.CommoditiesSellFrame
+end
+
+local function SellItemID(sf)
+	if not (sf and sf.GetItem) then return nil end
+	local loc = sf:GetItem()
+	if not loc or (loc.IsValid and not loc:IsValid()) then return nil end
+	local ok, id = pcall(C_Item.GetItemID, loc)
+	return ok and id or nil
+end
+
+local function BuildTab(sf)
+	local f = CreateFrame("Frame", "DESniperSellTab", sf, "BackdropTemplate")
+	f:SetSize(TAB_W, 120)
+	f:SetClampedToScreen(true)
+	if f.SetBackdrop then
+		f:SetBackdrop({
+			bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+			edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+			edgeSize = 14,
+			insets = { left = 3, right = 3, top = 3, bottom = 3 },
+		})
+		f:SetBackdropColor(0.04, 0.04, 0.06, 0.96)
+		f:SetBackdropBorderColor(0.4, 0.4, 0.45, 1)
+	end
+	f.title = Kit.Text(f, "GameFontNormal")
+	f.title:SetPoint("TOPLEFT", 10, -9)
+	f.use = Kit.Button(f, "Use this price", 110, TAB_W - 120, -6)
+	f.use:SetScript("OnClick", function() Sell.UsePrice() end)
+	f.use:SetScript("OnEnter", function(self)
+		Kit.Tooltip(self, "Use this price", "Puts the suggested price in the auction house's price box. You still choose how many and press Post yourself.")
+	end)
+	f.use:SetScript("OnLeave", Kit.HideTooltip)
+	f.lines = {}
+	f:Hide()
+	return f
+end
+
+-- Puts the suggestion in Blizzard's price box.
+function Sell.UsePrice()
+	local sf = SellFrame()
+	local price = tab.price
+	if not (sf and sf.PriceInput and price and tab.id) then return end
+	sf.PriceInput:SetAmount(price)
+	if sf.UpdatePostState then pcall(sf.UpdatePostState, sf) end
+	ns.Debug("sell: %s price set to %d (%s)", ns.MatName(tab.id), price, tostring(tab.why))
+end
+
+function Sell.UpdateTab()
+	local id, sf = tab.id, SellFrame()
+	if not (id and sf) then return end
+	local f = tab.frame
+	if not f then
+		f = BuildTab(sf)
+		tab.frame = f
+	end
+	if AuctionHouseFrame then
+		f:ClearAllPoints()
+		f:SetPoint("TOPRIGHT", AuctionHouseFrame, "BOTTOMRIGHT", 0, -2)
+	end
+	local lines, s, others = Sell.TabLines(id)
+	tab.price, tab.why = s and s.price, s and s.why
+	f.title:SetText("DE Sniper: selling " .. ns.MatName(id))
+	if tab.price then f.use:Enable() else f.use:Disable() end
+	local y = -32
+	for i = 1, #lines do
+		local fs = f.lines[i]
+		if not fs then
+			fs = Kit.Text(f, "GameFontHighlightSmall")
+			if fs.SetWordWrap then fs:SetWordWrap(true) end
+			fs:SetWidth(TAB_W - 20)
+			f.lines[i] = fs
+		end
+		fs:ClearAllPoints()
+		fs:SetPoint("TOPLEFT", 10, y)
+		fs:SetText(lines[i])
+		fs:Show()
+		local h = fs.GetStringHeight and fs:GetStringHeight()
+		y = y - max(tonumber(h) or 0, 12) - 4
+	end
+	for i = #lines + 1, #f.lines do f.lines[i]:Hide() end
+	f:SetHeight(-y + 6)
+	f:Show()
+	-- in the log once per item, with what the auction house said
+	if not tab.logged and tab.resultsAt[id] and tab.resultsAt[id] >= (tab.since or 0) then
+		tab.logged = true
+		local usual = Sell.Usual(id)
+		ns.Debug("sell: %s in the sell slot, suggested %s (%s), cheapest %s of %d listed, usual %s",
+			ns.MatName(id), tostring(tab.price), tostring(tab.why), tostring(others[1] and others[1].price),
+			s and s.total or 0, tostring(usual and usual.price))
+	end
+end
+
+-- Blizzard's sell window got an item, lost it, or was shown or hidden.
+function Sell.TabChanged()
+	local sf = SellFrame()
+	local id = sf and sf:IsShown() and SellItemID(sf)
+	if not (id and isMat[id]) then
+		tab.id = nil
+		if tab.frame then tab.frame:Hide() end
+		return
+	end
+	if tab.id ~= id then
+		tab.id, tab.logged, tab.since = id, nil, GetTime()
+	end
+	Sell.UpdateTab()
+end
+
+-- Search results for a material came in (Blizzard's or our own).
+function Sell.OnResults(id)
+	if not id then return end
+	tab.resultsAt[id] = GetTime()
+	if tab.id == id and tab.frame and tab.frame:IsShown() then Sell.UpdateTab() end
+end
+
+-- What you list goes in the log, with the suggestion of the moment.
+function Sell.OnPosted(item, duration, quantity, unitPrice)
+	local ok, id = pcall(C_Item.GetItemID, item)
+	if not (ok and id and isMat[id]) then return end
+	ns.Debug("posted: %s x%s at %s each (suggested %s)", ns.MatName(id), tostring(quantity), tostring(unitPrice),
+		tostring(tab.id == id and tab.price or "-"))
+end
+
+-- Blizzard's auction house window exists once it has been opened: hook
+-- its sell window then.
+function Sell.HookTab()
+	if tab.hooked then return end
+	local sf = SellFrame()
+	if not (sf and sf.SetItem and hooksecurefunc) then return end
+	tab.hooked = true
+	hooksecurefunc(sf, "SetItem", function() Sell.TabChanged() end)
+	if sf.HookScript then
+		sf:HookScript("OnShow", function() Sell.TabChanged() end)
+		sf:HookScript("OnHide", function() Sell.TabChanged() end)
+	end
+	if C_AuctionHouse and C_AuctionHouse.PostCommodity then
+		hooksecurefunc(C_AuctionHouse, "PostCommodity", Sell.OnPosted)
+	end
+	Sell.TabChanged()
+end
+
+function Sell.OnAuctionHouse(open)
+	if not open then return end
+	Sell.HookTab()
+	if not tab.hooked and C_Timer and C_Timer.After then C_Timer.After(0, Sell.HookTab) end
+end
+
+----------------------------------------------------------------------
 -- Window
 ----------------------------------------------------------------------
 

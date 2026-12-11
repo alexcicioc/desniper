@@ -10,7 +10,7 @@
 
 local ADDON, ns = ...
 
-ns.version = "0.11.1"
+ns.version = "0.12.0"
 
 local floor, min, max, abs = math.floor, math.min, math.max, math.abs
 
@@ -2682,8 +2682,9 @@ function B.Skip()
 	if B.state == "BUYING" or not B.row then return end
 	local row = B.row
 	local wasOver = (B.state == "OVER")
-	row.alive, row.status = false, wasOver and "over" or "skipped"
 	local price = (B.listing and B.listing.price) or row.shownPrice
+	Debug("skip: %s at %s (%s)", ns.RowName(row), tostring(price), string.lower(B.state))
+	row.alive, row.status = false, wasOver and "over" or "skipped"
 	if price and not wasOver then
 		local mem = Memory(row.ks, true)
 		mem.skipAt, mem.t = price, Now()
@@ -2694,6 +2695,9 @@ function B.Skip()
 end
 
 function B.Accept()
+	if B.row and (B.state == "OVER" or B.state == "CHECK" or B.state == "JUMP") then
+		Debug("accept: %s at %s (%s)", ns.RowName(B.row), tostring(B.listing and B.listing.price), string.lower(B.state))
+	end
 	if B.state == "OVER" and B.row and B.listing then
 		-- An exception for this one listing only; the next one asks again.
 		B.listing.override = true
@@ -2734,6 +2738,24 @@ end
 ----------------------------------------------------------------------
 -- Status line and tooltip text
 ----------------------------------------------------------------------
+
+-- The line next to Accept and Skip, under the item being bought: what they
+-- do now. Also whether the buyer is asking (Accept is shown only then).
+function ns.AskText()
+	local row, L, state = B.row, B.listing, B.state
+	if not row then return "", false end
+	if state == "JUMP" and L then
+		local from = row.jumpFrom or row.refPrice or 0
+		local pct = (from > 0) and floor((L.price / from - 1) * 100 + 0.5) or 0
+		return string.format("Up %d%% on the last one you paid: Accept buys it anyway, Skip moves on.", pct), true
+	elseif state == "OVER" and L then
+		local _, why = ns.WhyNot(row, L.price)
+		return string.format("Not bought: %s. Accept buys this one anyway, Skip moves on.", why or "it does not pass your limits"), true
+	elseif state == "CHECK" then
+		return string.format("%d under your limit is unusual - sure it can be disenchanted? Accept buys, Skip moves on.", ns.Buyable(row)), true
+	end
+	return "Skip passes on it for now. Right-click the row to ignore it for good.", false
+end
 
 function ns.StatusText()
 	if not ns.ahOpen then return "Open the auction house." end
@@ -3481,6 +3503,7 @@ function ns.OnEvent(event, a1, a2)
 		B.readySig = nil
 		LogSession()
 		if ns.UI and ns.UI.OnAuctionHouse then ns.UI.OnAuctionHouse(true) end
+		if ns.Sell and ns.Sell.OnAuctionHouse then ns.Sell.OnAuctionHouse(true) end
 		ns.Refresh()
 		return
 	elseif event == "AUCTION_HOUSE_CLOSED" then
@@ -3539,6 +3562,8 @@ function ns.OnEvent(event, a1, a2)
 		end
 	else
 		Q.OnEvent(event, a1, a2)
+		-- the sell window's panel reads the same results (ns.Sell)
+		if event == "COMMODITY_SEARCH_RESULTS_UPDATED" and ns.Sell and ns.Sell.OnResults then ns.Sell.OnResults(a1) end
 	end
 end
 

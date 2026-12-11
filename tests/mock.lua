@@ -557,11 +557,12 @@ function Mock.reset()
 	AH.log = {}           -- every server call, in order
 	AH.violations = 0     -- queries sent while throttled
 	AH.busyOnce = false
+	AH.copper = true      -- false: prices only in whole silver
 	AH.browseAll, AH.browseLoaded = {}, 0
 	AH.itemResult, AH.commResult = {}, {}
 	DESniperDB = nil
 	_G.DESniperFrame, _G.DESniperBuyButton, _G.AuctionHouseFrame = nil, nil, nil
-	_G.DESniperAcceptButton, _G.DESniperSkipButton = nil, nil
+	_G.DESniperAcceptButton, _G.DESniperSkipButton, _G.DESniperSellTab = nil, nil, nil
 end
 
 local function keystr(k)
@@ -783,6 +784,50 @@ function C_AuctionHouse.GetCommoditySearchResultInfo(id, i)
 end
 
 function GetMoney() return AH.money end
+
+function C_AuctionHouse.SupportsCopperValues() return AH.copper ~= false end
+
+function C_AuctionHouse.PostCommodity(item, duration, quantity, unitPrice)
+	AH.log[#AH.log + 1] = { kind = "post", detail = item and item.itemID, quantity = quantity, price = unitPrice, at = clock }
+	return true
+end
+
+-- An item in the bags as an item location (ItemLocation:CreateFromBagAndSlot).
+function Mock.itemLocation(itemID, count)
+	return { itemID = itemID, count = count or 1, IsValid = function() return true end }
+end
+function C_Item.GetItemID(loc) return loc and loc.itemID end
+
+-- Blizzard's auction house window, as far as the sell panel uses it: the
+-- commodities sell window, hidden until the Sell tab shows it, with its item,
+-- price box and Post. Made by the tests that need it; Mock.reset drops it.
+function Mock.auctionHouseUI()
+	local ah = NewWidget("Frame", "AuctionHouseFrame")
+	local sf = NewWidget("Frame")
+	sf._shown = false
+	ah.CommoditiesSellFrame = sf
+	sf.PriceInput = NewWidget("Frame")
+	function sf.PriceInput:SetAmount(v) self._amount = v end
+	function sf.PriceInput:GetAmount() return self._amount or 0 end
+	sf.quantity = 1
+	function sf:SetItem(loc)
+		self.itemLocation = loc
+		if loc then
+			self.quantity = loc.count or 1
+			self.PriceInput:SetAmount(100) -- Blizzard's default before the results
+			C_AuctionHouse.SendSearchQuery(C_AuctionHouse.MakeItemKey(loc.itemID), {}, false)
+		end
+	end
+	function sf:GetItem() return self.itemLocation end
+	function sf:GetQuantity() return self.quantity end
+	function sf:UpdatePostState() self.updates = (self.updates or 0) + 1 end
+	function sf:PostItem()
+		C_AuctionHouse.PostCommodity(self.itemLocation, 1, self.quantity, self.PriceInput:GetAmount())
+		self:SetItem(nil)
+	end
+	_G.AuctionHouseFrame = ah
+	return ah, sf
+end
 
 function C_AuctionHouse.PlaceBid(auctionID, amount)
 	assert(type(auctionID) == "number" and type(amount) == "number", "PlaceBid needs numbers")

@@ -3227,5 +3227,209 @@ scenario("a message the client drops during a purchase shows on the purchase's l
 	eq(logHas(ns, "dropped nil"), nil, "never 'dropped nil'")
 end)
 
+scenario("Skip opens under the READY item, Accept only when buying stops to ask", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	scan(ns)
+	local f = DESniperFrame
+	eq(ns.B.state, "ARMED", "an item is READY")
+	check(f.strip:IsShown(), "the strip is open")
+	eq(ns.UI.stripAt, 1, "under the first row")
+	eq(ns.UI.rowFrames[1].row, ns.B.row, "the item being bought")
+	eq(ns.UI.visibleRows, 13, "the list gives it one row's room")
+	check(f.skip:IsShown() and f.skip:IsEnabled(), "Skip is there")
+	check(not f.accept:IsShown() and not f.accept:IsEnabled(), "Accept is not: nothing to accept")
+	check((f.stripText:GetText() or ""):find("Skip passes on it", 1, true), "it says what Skip does")
+	DESniperSkipButton:Click()
+	Mock.advance(1)
+	eq(ns.B.state, "DONE", "Skip passed on it: nothing else to buy")
+	check(logHas(ns, "skip: Bandit Cloak at 500 (armed)"), "the log says so")
+	check(not f.strip:IsShown(), "the strip closes with nothing to act on")
+	eq(ns.UI.visibleRows, 14, "and the list has its row back")
+	check(not f.skip:IsEnabled(), "Skip does nothing now, even from a macro")
+end)
+
+scenario("Accept opens next to Skip when buying stops on a price jump", function()
+	world()
+	local ns = start()
+	ns.db.confirm = "always"
+	Mock.auction(1001, 500)
+	Mock.auction(1001, 510)
+	Mock.auction(1001, 700) -- +37% on the last price paid
+	scan(ns)
+	press(ns) press(ns)
+	eq(ns.B.state, "JUMP", "stopped on the jump")
+	local f = DESniperFrame
+	check(f.strip:IsShown(), "the strip is open")
+	check(f.accept:IsShown() and f.accept:IsEnabled(), "with Accept")
+	check(f.skip:IsShown() and f.skip:IsEnabled(), "and Skip")
+	local text = f.stripText:GetText() or ""
+	check(text:find("Up 37% on the last one you paid: Accept buys it anyway, Skip moves on.", 1, true), "saying what they do: " .. text)
+	DESniperAcceptButton:Click()
+	eq(ns.B.state, "ARMED", "Accept arms it")
+	check(logHas(ns, "accept: Bandit Cloak at 700 (jump)"), "the log says so")
+	check(not f.accept:IsShown(), "and Accept goes away")
+	press(ns)
+	eq(Mock.calls("bid"), 3, "bought")
+end)
+
+scenario("a picked row over your limits gets Accept under it, brought into view", function()
+	world()
+	for i = 1, 16 do
+		Mock.item(3000 + i, { name = "Plain Cloak " .. i, classID = 4, quality = 2, ilvl = 28, equipLoc = "INVTYPE_CLOAK" })
+		Mock.auction(3000 + i, 880 + i) -- worth more than they cost, but over the 836 limit
+	end
+	local ns = start()
+	scan(ns)
+	local rows = ns.RowsShown()
+	eq(#rows, 16, "sixteen near misses listed")
+	local f = DESniperFrame
+	check(not f.strip:IsShown(), "nothing to act on yet")
+	local pick = rows[16]
+	ns.B.Select(pick)
+	Mock.advance(2)
+	eq(ns.B.state, "OVER", "it stops on the picked row")
+	check(f.strip:IsShown() and f.accept:IsShown(), "Accept opens")
+	eq(ns.UI.rowFrames[ns.UI.stripAt].row, pick, "under the picked row")
+	check((f.stripText:GetText() or ""):find("Not bought: ", 1, true), "saying why it was not bought")
+	f:GetScript("OnMouseWheel")(f, 1) -- you scroll back up
+	check(not f.strip:IsShown(), "out of sight, the strip is not shown")
+	eq(ns.UI.visibleRows, 14, "and the list is whole")
+	DESniperAcceptButton:Click()
+	eq(ns.B.state, "ARMED", "Accept still works from a macro")
+end)
+
+local function sellLines()
+	local out = {}
+	for _, fs in ipairs(DESniperSellTab.lines) do
+		if fs:IsShown() then out[#out + 1] = fs:GetText() end
+	end
+	return out
+end
+
+scenario("an enchanting material in the Sell tab gets a suggested price", function()
+	world()
+	local _, sf = Mock.auctionHouseUI()
+	Mock.AH.commodities[SOUL] = { { 410, 237 }, { 416, 217 }, { 417, 36 }, { 418, 469 } }
+	local ns = start()
+	sf:Show()
+	sf:SetItem(Mock.itemLocation(SOUL, 20))
+	local f = DESniperSellTab
+	check(f and f:IsShown(), "a panel for the material")
+	eq(sellLines()[2], "Reading its listings...", "until the auction house answers")
+	check(not f.use:IsEnabled(), "no price to use yet")
+	Mock.advance(0.5)
+	local lines = sellLines()
+	check(lines[2]:find("Suggested: |cffffffff" .. ns.Money(409) .. "|r each, 1c under the cheapest. You get " .. ns.Money(388) .. " each after the 5% cut.", 1, true),
+		"1c under the cheapest, and what you get: " .. lines[2])
+	eq(lines[3], "Cheapest now: 237 at " .. ns.Money(410) .. ", 217 at " .. ns.Money(416) .. ", 36 at " .. ns.Money(417) .. " - 959 listed in all.", "who sells for how much")
+	check(lines[1]:find("No price history for it yet", 1, true), "no advice without history: " .. lines[1])
+	check(lines[4]:find("Usual price: not known yet", 1, true), "no usual price yet")
+	check(lines[5]:find("Best hours: not known yet", 1, true), "no best hours yet")
+	check(logHas(ns, "sell: Soul Dust in the sell slot, suggested 409 (under), cheapest 410 of 959 listed"), "the log has it")
+	check(f.use:IsEnabled(), "Use this price")
+	f.use:Click()
+	eq(sf.PriceInput:GetAmount(), 409, "puts it in the price box")
+	check((sf.updates or 0) > 0, "and lets Blizzard's window update its totals")
+	check(logHas(ns, "sell: Soul Dust price set to 409 (under)"), "logged")
+	sf:PostItem()
+	check(logHas(ns, "posted: Soul Dust x20 at 409 each (suggested 409)"), "what you list is logged")
+	check(not f:IsShown(), "the slot is empty after posting: no panel")
+	sf:SetItem(Mock.itemLocation(1001, 1))
+	Mock.advance(0.5)
+	check(not f:IsShown(), "nor for an item that is not a material")
+	sf:SetItem(Mock.itemLocation(SOUL, 5))
+	Mock.advance(0.5)
+	check(f:IsShown(), "a material again")
+	sf:Hide()
+	check(not f:IsShown(), "gone with the Sell tab")
+	sf:Show()
+	check(f:IsShown(), "and back with it")
+end)
+
+scenario("the suggestion skips a few cheap units, matches your own, and works without copper", function()
+	world()
+	local _, sf = Mock.auctionHouseUI()
+	local ns = start()
+	sf:Show()
+	local function sell(list)
+		Mock.AH.commodities[SOUL] = list
+		sf:SetItem(Mock.itemLocation(SOUL, 20))
+		Mock.advance(0.5)
+		return sellLines()
+	end
+	local lines = sell({ { 300, 3 }, { 410, 237 }, { 416, 217 } })
+	eq(ns.Sell.tab.price, 409, "1c under the rest")
+	check(lines[2]:find("1c under " .. ns.Money(410) .. ": the 3 at " .. ns.Money(300) .. " are far under the rest and sell first anyway", 1, true),
+		"says why: " .. lines[2])
+	lines = sell({ { 405, 20, own = true }, { 410, 237 } })
+	eq(ns.Sell.tab.price, 405, "your own listing is already in front: the same price")
+	check(lines[2]:find("the same as yours, already in front of the rest", 1, true), "says so: " .. lines[2])
+	check(lines[3]:find("Yours: 20 at " .. ns.Money(405), 1, true), "and lists yours: " .. lines[3])
+	lines = sell({ { 300, 5, own = true }, { 410, 237 } })
+	eq(ns.Sell.tab.price, 409, "your own far under the rest are not matched")
+	lines = sell({})
+	check(lines[3]:find("Nobody else is selling it right now.", 1, true), "nobody selling: " .. tostring(lines[3]))
+	eq(ns.Sell.tab.price, nil, "and no history: no price")
+	check(lines[2]:find("No price to suggest", 1, true), "says so: " .. lines[2])
+	ns.sdb.mats[SOUL] = { price = 420, checked = time() }
+	lines = sell({})
+	eq(ns.Sell.tab.price, 420, "the last price seen then")
+	check(lines[2]:find("the last price seen: nobody else is selling it now", 1, true), "says so: " .. lines[2])
+	Mock.AH.copper = false
+	lines = sell({ { 400, 50 } })
+	eq(ns.Sell.tab.price, 300, "1s under where the auction house takes no copper")
+	check(lines[2]:find("1s under the cheapest", 1, true), "says so: " .. lines[2])
+end)
+
+scenario("the Sell tab says when to sell, from the material's prices by the hour", function()
+	world()
+	local _, sf = Mock.auctionHouseUI()
+	local ns = start()
+	local hr = tonumber(date("%H", time()))
+	local best = (hr + 3) % 24
+	local label = string.format("%02d:00", best)
+	local now = math.floor(time() / 3600)
+	local h = {}
+	for slot = now - 6 * 24, now - 1 do
+		h[slot] = (tonumber(date("%H", slot * 3600)) == best) and 430 or 400
+	end
+	ns.sdb.hours = ns.sdb.hours or {}
+	ns.sdb.hours[SOUL] = h
+	sf:Show()
+	local function sell(price)
+		Mock.AH.commodities[SOUL] = { { price, 237 } }
+		sf:SetItem(Mock.itemLocation(SOUL, 20))
+		Mock.advance(0.5)
+		return sellLines()
+	end
+	local lines = sell(410)
+	check(lines[1]:find("It usually sells for about 7.5% more around " .. label .. ": worth waiting if you can.", 1, true), "a better hour: " .. lines[1])
+	eq(lines[4], "Usual price: " .. ns.Money(400) .. ", the median of 144 hourly prices of the last 7 days, now +2.5%.", "its usual price")
+	check(lines[5]:find("Sells best at " .. label .. " +7.5% against its day's usual price; now, ", 1, true), "the best hours: " .. lines[5])
+	lines = sell(430)
+	eq(lines[1], "|cff40ff40A good time to sell: 7.5% above its usual price.|r", "above the usual price")
+	lines = sell(370)
+	eq(lines[1], "|cffff6060Below its usual price (-7.5%): hold it if you can. It usually sells best around " .. label .. ".|r", "below it")
+end)
+
+scenario("the Sell tab says when three lesser essences fetch more as a greater", function()
+	world()
+	local _, sf = Mock.auctionHouseUI()
+	local ns = start()
+	scan(ns)
+	sf:Show()
+	sf:SetItem(Mock.itemLocation(L_ASTRAL, 9))
+	Mock.advance(0.5)
+	local lines = sellLines()
+	check(lines[#lines]:find("Three of these make one Greater Astral Essence, which sells for " .. ns.Money(1500) .. ": " .. ns.Money(500) .. " each, 11% more. Combine them before you sell.", 1, true),
+		"combine them: " .. lines[#lines])
+	sf:SetItem(Mock.itemLocation(G_ASTRAL, 2))
+	Mock.advance(0.5)
+	lines = sellLines()
+	check(not lines[#lines]:find("splits into", 1, true), "a greater one is worth more whole here")
+end)
+
 io.write(string.format("%d checks passed, %d failed\n", passed, failed))
 TEST_FAILED = failed

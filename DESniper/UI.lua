@@ -11,6 +11,7 @@ local TOP = 146 -- where the first row starts
 local LOG_LINES, LOG_LINE_H = 5, 14
 local LOG_TOP = TOP + ROWS * ROW_H + 20 -- where the purchases panel starts
 local LOG_H = 20 + LOG_LINES * LOG_LINE_H + 8
+local STRIP_H = 20 -- Accept and Skip, opened under the item being bought
 
 local COLS = {
 	{ id = "name",   x = 10,  w = 186, justify = "LEFT",  title = "Item" },
@@ -40,6 +41,7 @@ local QUALITY_COLOR = { [2] = "ff1eff00", [3] = "ff0070dd", [4] = "ffa335ee" }
 local SALV_COLOR = "ff40d0ff"
 
 local frame, rowFrames, headers, offset = nil, {}, {}, 0
+local visibleRows, lastAsk = ROWS, nil -- rows shown (one fewer with the strip open); the question last shown
 local logLines, logOffset = {}, 0
 UI.rowFrames, UI.logLines = rowFrames, logLines -- for the tests
 
@@ -360,17 +362,7 @@ local function Build()
 	buy:SetScript("OnLeave", HideTooltip)
 	frame.buy = buy
 
-	frame.accept = MakeButton("Accept", 90, 212, "DESniperAcceptButton")
-	frame.accept:SetScript("OnClick", function() UI.ClearFocus() ns.Resume() ns.B.Accept() UI.Update() end)
-	frame.accept:SetScript("OnEnter", function(self)
-		SimpleTooltip(self, "Accept", "Used when buying has stopped to ask you something: a price jump, an unusually plentiful item, or a row you picked that is below your margin.")
-	end)
-	frame.accept:SetScript("OnLeave", HideTooltip)
-
-	frame.skip = MakeButton("Skip", 60, 308, "DESniperSkipButton")
-	frame.skip:SetScript("OnClick", function() UI.ClearFocus() ns.Resume() ns.B.Skip() UI.Update() end)
-
-	frame.logToggle = MakeButton("Purchases", 92, 374)
+	frame.logToggle = MakeButton("Purchases", 92, 212)
 	frame.logToggle:SetScript("OnClick", function()
 		UI.ClearFocus()
 		ns.db.showLog = not ns.db.showLog
@@ -381,13 +373,13 @@ local function Build()
 	end)
 	frame.logToggle:SetScript("OnLeave", HideTooltip)
 
-	frame.deButton = MakeButton("Disenchant", 84, 472)
+	frame.deButton = MakeButton("Disenchant", 84, 310)
 	frame.deButton:SetScript("OnClick", function() UI.ClearFocus() if ns.D then ns.D.Toggle() end end)
 	frame.deButton:SetScript("OnEnter", function(self)
 		SimpleTooltip(self, "Disenchant window", "Disenchant what is in your bags one key press at a time, and record what each disenchant gives.", "/des de")
 	end)
 	frame.deButton:SetScript("OnLeave", HideTooltip)
-	frame.statsButton = MakeButton("Statistics", 80, 560)
+	frame.statsButton = MakeButton("Statistics", 80, 400)
 	frame.statsButton:SetScript("OnClick", function() UI.ClearFocus() if ns.Stats then ns.Stats.Toggle() end end)
 	frame.statsButton:SetScript("OnEnter", function(self)
 		SimpleTooltip(self, "Profit statistics", "What you paid against what your disenchants really gave.", "/des stats")
@@ -584,6 +576,42 @@ local function Build()
 		rowFrames[i] = r
 	end
 
+	-- Accept and Skip open under the item being bought (UI.Update): Skip
+	-- while there is one, Accept only when buying stops to ask about it.
+	-- Their global names keep macros working: /click DESniperSkipButton
+	local strip = CreateFrame("Frame", nil, frame)
+	strip:SetSize(WIDTH - 12, STRIP_H)
+	strip.bg = strip:CreateTexture(nil, "BACKGROUND")
+	strip.bg:SetAllPoints()
+	strip.bg:SetColorTexture(0.2, 0.6, 1, 0.08)
+	strip:Hide()
+	frame.strip = strip
+
+	local function StripButton(label, width, name)
+		local b = CreateFrame("Button", name, strip, "UIPanelButtonTemplate")
+		b:SetSize(width, STRIP_H - 2)
+		b:SetText(label)
+		return b
+	end
+	frame.accept = StripButton("Accept", 70, "DESniperAcceptButton")
+	frame.accept:SetPoint("LEFT", strip, "LEFT", 22, 0)
+	frame.accept:SetScript("OnClick", function() UI.ClearFocus() ns.Resume() ns.B.Accept() UI.Update() end)
+	frame.accept:SetScript("OnEnter", function(self)
+		SimpleTooltip(self, "Accept", "Buys it after all: a price jump, an unusually plentiful item, or a row you picked that is below your limits (that one listing only).")
+	end)
+	frame.accept:SetScript("OnLeave", HideTooltip)
+
+	frame.skip = StripButton("Skip", 56, "DESniperSkipButton")
+	frame.skip:SetScript("OnClick", function() UI.ClearFocus() ns.Resume() ns.B.Skip() UI.Update() end)
+	frame.skip:SetScript("OnEnter", function(self)
+		SimpleTooltip(self, "Skip", "Passes on this item and goes on to the next. It is not offered again at this price.", "Right-click its row to ignore the item for good.")
+	end)
+	frame.skip:SetScript("OnLeave", HideTooltip)
+
+	frame.stripText = Text(strip, "GameFontDisableSmall")
+	frame.stripText:SetPoint("LEFT", frame.skip, "RIGHT", 10, 0)
+	frame.stripText:SetPoint("RIGHT", strip, "RIGHT", -8, 0)
+
 	frame.count = Text(frame, "GameFontDisableSmall", "RIGHT")
 	frame.count:SetPoint("TOPRIGHT", -12, -TOP - ROWS * ROW_H - 4)
 
@@ -652,7 +680,7 @@ local function Build()
 
 	frame:EnableMouseWheel(true)
 	frame:SetScript("OnMouseWheel", function(_, delta)
-		local maxOffset = math.max(#ns.RowsShown() - ROWS, 0)
+		local maxOffset = math.max(#ns.RowsShown() - visibleRows, 0)
 		offset = math.min(math.max(offset - delta * 3, 0), maxOffset)
 		UI.Update()
 	end)
@@ -760,12 +788,43 @@ function UI.Update()
 	local rows = ns.RowsShown()
 	if S.needSort then ns.SortRows(rows) end
 
-	local maxOffset = math.max(#rows - ROWS, 0)
+	-- Accept and Skip open under the item being bought: Skip while there is
+	-- one, Accept only when buying stops to ask about it.
+	local askText, asking = ns.AskText()
+	local current = B.row ~= nil and (asking or B.state == "ARMED" or B.state == "BUYING" or B.state == "SEARCHING")
+	local at -- where that item is in the list
+	if current then
+		for i = 1, #rows do
+			if rows[i] == B.row then
+				at = i
+				break
+			end
+		end
+	end
+	visibleRows = at and (ROWS - 1) or ROWS
+	local maxOffset = math.max(#rows - visibleRows, 0)
 	if offset > maxOffset then offset = maxOffset end
+	-- a question is brought into view once, when it is asked
+	local askSig = asking and (tostring(B.row) .. B.state .. tostring(B.listing and B.listing.id)) or nil
+	if at and asking and askSig ~= lastAsk and (at <= offset or at > offset + visibleRows) then
+		offset = math.min(at - 1, maxOffset)
+	end
+	lastAsk = askSig
+	local stripAt = at and (at - offset)
+	if stripAt and (stripAt < 1 or stripAt > visibleRows) then
+		-- scrolled out of sight: no strip, a full list
+		stripAt = nil
+		visibleRows = ROWS
+		maxOffset = math.max(#rows - visibleRows, 0)
+		if offset > maxOffset then offset = maxOffset end
+	end
+	UI.stripAt, UI.visibleRows = stripAt, visibleRows -- for the tests
 
 	for i = 1, ROWS do
 		local rf = rowFrames[i]
-		local row = rows[i + offset]
+		local row = (i <= visibleRows) and rows[i + offset] or nil
+		rf:ClearAllPoints()
+		rf:SetPoint("TOPLEFT", 6, -TOP - (i - 1) * ROW_H - ((stripAt and i > stripAt) and STRIP_H or 0))
 		rf.row = row
 		if row then
 			local color = QUALITY_COLOR[row.quality] or "ffffffff"
@@ -858,7 +917,7 @@ function UI.Update()
 	frame.notice:SetText(notice and ("|cffffd200" .. notice .. "|r") or "")
 	frame.limits:SetText(ns.LimitsText())
 	frame.session:SetText(ns.SessionText())
-	frame.count:SetText(#rows > 0 and (math.min(offset + 1, #rows) .. "-" .. math.min(offset + ROWS, #rows) .. " of " .. #rows) or "")
+	frame.count:SetText(#rows > 0 and (math.min(offset + 1, #rows) .. "-" .. math.min(offset + visibleRows, #rows) .. " of " .. #rows) or "")
 
 	local key = db.key
 	frame.buy:SetText(key and ("Buy  [" .. key .. "]") or "Buy")
@@ -875,7 +934,27 @@ function UI.Update()
 
 	-- The buy button stays enabled so every key-down gets its key-up; a press
 	-- that cannot buy right now says why.
-	SetEnabled(frame.accept, B.state == "JUMP" or B.state == "CHECK" or B.state == "OVER")
+	SetEnabled(frame.accept, asking)
 	SetEnabled(frame.skip, B.row ~= nil and B.state ~= "BUYING")
 	SetEnabled(frame.scan, ns.ahOpen and B.state ~= "BUYING")
+	local strip = frame.strip
+	if stripAt then
+		strip:ClearAllPoints()
+		strip:SetPoint("TOPLEFT", frame, "TOPLEFT", 6, -TOP - stripAt * ROW_H)
+		frame.skip:ClearAllPoints()
+		if asking then
+			frame.accept:Show()
+			frame.skip:SetPoint("LEFT", frame.accept, "RIGHT", 6, 0)
+			frame.stripText:SetText("|cffff9020" .. askText .. "|r")
+			strip.bg:SetColorTexture(1, 0.56, 0.12, 0.12)
+		else
+			frame.accept:Hide()
+			frame.skip:SetPoint("LEFT", strip, "LEFT", 22, 0)
+			frame.stripText:SetText(askText)
+			strip.bg:SetColorTexture(0.2, 0.6, 1, 0.08)
+		end
+		strip:Show()
+	else
+		strip:Hide()
+	end
 end

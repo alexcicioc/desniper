@@ -1,4 +1,4 @@
-DE Sniper 0.11.1 - for WoW Forever (client 1.60.1)
+DE Sniper 0.12.0 - for WoW Forever (client 1.60.1)
 
 Finds auction house gear that is worth more disenchanted than it costs, and
 buys it one key press at a time, inside the margin you set.
@@ -27,8 +27,11 @@ THE WINDOW
                   answer after 3 seconds the window says so and the item is
                   read again; press Buy once it is READY. If that purchase
                   went through after all, it is still recorded, once.
-  Accept / Skip   Accept buys a greyed row you clicked; Skip passes on the
-                  current item. See "Confirmations".
+  Accept / Skip   open in the list, under the item being bought. Skip,
+                  while an item is up, passes on it for now. Accept shows
+                  only when buying stops to ask - a price jump, an unusual
+                  number of copies, a row you picked that is over your
+                  limits - and buys it anyway. See "Confirmations".
   Min margin %    smallest expected profit as a percentage of the price, after
                   the AH cut. 10 means a 10s item must be worth at least 11s.
   Min profit      smallest expected profit per item, e.g. 1s, 50c, 1g 20s
@@ -45,7 +48,8 @@ THE WINDOW
   /des key F      binds Buy to F while the window is open (any key name works,
                   for example MOUSEWHEELDOWN). Or use a macro:
                       /click DESniperBuyButton
-                  DESniperSkipButton and DESniperAcceptButton work the same way.
+                  DESniperSkipButton and DESniperAcceptButton work the same way
+                  whenever their button would, shown or not.
 
 THE LIST
   Click a column header to sort by it; click again to reverse. Items you can
@@ -83,7 +87,8 @@ THE LIST
   Left-click a row     check it now and make it the next purchase (one
                        purchase; after it the list order decides again). If
                        it is below your margin the addon says so, and
-                       Accept buys that one listing anyway.
+                       Accept (it opens under the row) buys that one
+                       listing anyway.
   Right-click a row    always ignore that item (/des unignore <id> to undo)
   Hover                materials, chances, value, margin, and why not bought
   Hover the top line   every material price behind the values, and how it
@@ -221,6 +226,26 @@ WHEN TO SELL
   /des alert 15 1g     alert at 15% and 1g more
   /des alert off|on    turn it off or on; /des alert alone: where it stands
   /des sell chat       the same in chat
+
+  In the auction house's Sell tab: put an enchanting material in the slot
+  and a panel under the auction house window says whether to sell it now
+  and what to ask.
+  * Whether to sell now: above its usual price (a good time), below it
+    (hold it if you can), or usually a few % higher at another hour (worth
+    waiting). Its usual price is the median of its hourly prices of the
+    last 7 days, so this gets better as you play at different times.
+  * Suggested price: 1c under the cheapest listing (1s where the auction
+    house takes no copper). When the very cheapest are a few units far
+    under the rest, 1c under the rest instead: those sell first anyway.
+    When your own listing is already in front, the same price as yours.
+    With nobody else selling, its usual or last seen price. What you get
+    each after the 5% cut is next to it. "Use this price" puts it in the
+    price box; you still choose how many and press Post.
+  * Who sells it for how much right now, its usual price, its best hours,
+    and for essences whether three lesser fetch more as one greater (or
+    one greater as three lesser), to combine or split them first.
+  The panel reads the listings Blizzard's window asks for when the item
+  goes in: it sends no query of its own. What you post goes in the log.
 
 TIMING
   The bottom line of the window shows how fast this auction house answers:
