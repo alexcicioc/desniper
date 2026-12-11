@@ -79,17 +79,23 @@ local function IsSalvagerAura(a)
 end
 
 -- The Arcane Salvager's buff if you have it: its name, then its aura data.
--- Anything the client will not let an addon read (secret, in combat) is
--- passed over.
+-- A buff the client will not let an addon read (a secret value) is passed
+-- over; the third result says one was.
 function D.SalvagerBuff()
 	if not (C_UnitAuras and C_UnitAuras.GetBuffDataByIndex) then return nil end
+	local unread = false
 	for i = 1, 40 do
 		local ok, a = pcall(C_UnitAuras.GetBuffDataByIndex, "player", i)
-		if not ok or not a then break end
+		if not ok then return nil, nil, true end
+		if not a then break end
 		local okm, match = pcall(IsSalvagerAura, a)
-		if okm and match then return a.name, a end
+		if not okm then
+			unread = true
+		elseif match then
+			return a.name, a
+		end
 	end
-	return nil
+	return nil, nil, unread
 end
 
 -- What the log says about the buff: its spell, stacks, how long it lasts and
@@ -114,23 +120,31 @@ local function KeepSpell(a)
 	end
 end
 
--- Watch the buff come and go: log it, keep its spell id, and take back a
--- tick of "At an Arcane Salvager" by hand once the buff says so - it would
--- stay on after you leave. Returns the buff's name while you have it.
+-- Watch the buff come and go: log it, keep its spell id, take back a tick
+-- of "At an Arcane Salvager" by hand once the buff says so (it would stay
+-- on after you leave), and warn when the buff ends. Returns the buff's name
+-- while you have it.
 function D.CheckSalvager()
 	local db = ns.db
 	if not db then return nil end -- before the saved settings are loaded
-	local name, a = D.SalvagerBuff()
+	local name, a, unread = D.SalvagerBuff()
+	if not name and unread and D.salvHere and InCombatLockdown and InCombatLockdown() then
+		-- in combat the client may keep buffs secret: not reading it is not its end
+		return D.salvName
+	end
 	local here = name ~= nil
 	if here ~= D.salvHere then
 		D.salvHere = here
 		D.dirty = true
 		if here then
 			local ok, text = pcall(BuffText, name, a)
-			ns.Debug("salvager buff: %s", ok and text or "details not readable")
+			ns.Debug("salvager buff: %s%s", ok and text or "details not readable",
+				D.salvGoneAt and string.format(" (back after %.1f s)", Now() - D.salvGoneAt) or "")
 			pcall(KeepSpell, a)
+			D.salvGoneAt = nil
 		elseif D.salvSeen then
 			ns.Debug("salvager buff gone")
+			D.salvGoneAt = Now() -- the warning waits GONE_WAIT for it to come back
 		end
 		D.salvSeen = D.salvSeen or here
 	end
@@ -145,6 +159,31 @@ end
 
 function D.AtSalvager()
 	return D.CheckSalvager() ~= nil or (ns.db and ns.db.atSalvager) or false
+end
+
+local GONE_WAIT = 3 -- seconds the buff stays gone before the warning: a refresh may drop it for a moment
+local WARN_COLOR = { r = 1, g = 0.55, b = 0.2 }
+
+local function Items(n) return (n == 1) and "1 item" or (n .. " items") end
+
+-- Boosted Disenchanting has ended: say so in chat, and in the middle of the
+-- screen while there is still something to disenchant (/des salvager warn
+-- off: not at all).
+function D.SalvagerEnded()
+	if ns.db.salvagerWarn == false then return end
+	local n = 0
+	local items = D.Collect()
+	for i = 1, #items do
+		if not items[i].tooLow then n = n + 1 end
+	end
+	if n > 0 then
+		ns.Print(string.format("Boosted Disenchanting has ended, so disenchants no longer get the Arcane Salvager's extra dust and essence. "
+			.. "Go back to the Salvager before you disenchant the %s left (/des salvager warn off: no warning).", Items(n)))
+		ns.Warn(string.format("DE Sniper: Boosted Disenchanting has ended - %s still to disenchant", Items(n)), WARN_COLOR)
+	else
+		ns.Print("Boosted Disenchanting has ended: disenchants no longer get the Arcane Salvager's extra dust and essence. Nothing is left to disenchant.")
+	end
+	ns.Debug("salvager warning: %d items to disenchant", n)
 end
 
 function D.SpellName()
@@ -172,8 +211,8 @@ function D.OpenPurchases()
 end
 
 -- Everything in your bags that can be disenchanted: bought ones first, the
--- most profitable first; ones your skill is too low for last.
-function D.Scan()
+-- most profitable first; ones your skill is too low for last. Changes nothing.
+function D.Collect()
 	local items, loading = {}, false
 	local db = ns.db
 	local open = D.OpenPurchases()
@@ -216,6 +255,12 @@ function D.Scan()
 		if a.bag ~= b.bag then return a.bag < b.bag end
 		return a.slot < b.slot
 	end)
+	return items, loading, skill
+end
+
+-- The window's list, and the item the button disenchants next.
+function D.Scan()
+	local items, loading, skill = D.Collect()
 	D.items, D.loading, D.skill = items, loading, skill
 	-- next: the one you picked while it is still there, else the first one you can do
 	local nextItem
@@ -836,6 +881,7 @@ function D.OnEvent(event, ...)
 	elseif event == "GET_ITEM_INFO_RECEIVED" then
 		if D.loading then D.dirty = true end
 	elseif event == "PLAYER_REGEN_ENABLED" then
+		D.CheckSalvager() -- buffs kept secret in combat can be read again
 		if D.showAfterCombat then
 			D.showAfterCombat = nil
 			D.Show()
@@ -868,6 +914,10 @@ function D.Tick()
 		else
 			D.await = nil -- no loot seen: not recorded
 		end
+	end
+	if D.salvGoneAt and Now() - D.salvGoneAt >= GONE_WAIT then
+		D.salvGoneAt = nil
+		if not D.CheckSalvager() then D.SalvagerEnded() end
 	end
 	if D.dirty and f and f:IsShown() then
 		D.dirty = false

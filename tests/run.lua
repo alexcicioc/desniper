@@ -3904,5 +3904,85 @@ scenario("the Arcane Salvager's buff, Boosted Disenchanting, ticks the box by it
 	Mock.buffs = {}
 end)
 
+scenario("a warning when Boosted Disenchanting ends, not for a moment's gap or in combat", function()
+	local ns = boughtSome()
+	for _ = 1, 3 do Mock.give(1001) end
+	local function left()
+		local n = 0
+		for _, it in ipairs(ns.D.Collect()) do if not it.tooLow then n = n + 1 end end
+		return n
+	end
+	local n = left()
+	check(n >= 3, "items to disenchant")
+	local BD = { name = "Boosted Disenchanting", spellId = 1234567 }
+	local function arrive() Mock.buffs = { BD }; Mock.fire("UNIT_AURA", "player", { addedAuras = { BD } }) end
+	local function leave() Mock.buffs = {}; Mock.fire("UNIT_AURA", "player", { removedAuraInstanceIDs = { 7 } }) end
+	local w = #Mock.warnings
+	arrive()
+	check(ns.D.AtSalvager(), "at the Salvager")
+	-- gone for a moment, as when it is put on again: no warning
+	leave()
+	check(logHas(ns, "salvager buff gone"), "logged at once")
+	Mock.advance(1)
+	arrive()
+	check(logHas(ns, "(back after "), "back again, logged")
+	Mock.advance(5)
+	eq(#Mock.warnings, w, "no warning for a moment's gap")
+	-- gone for good, with items still to disenchant
+	Mock.printed = {}
+	local sounds = Mock.sounds
+	leave()
+	Mock.advance(2)
+	eq(#Mock.warnings, w, "it waits a moment")
+	Mock.advance(2)
+	eq(#Mock.warnings, w + 1, "then warns in the middle of the screen")
+	check((Mock.warnings[w + 1] or ""):find("Boosted Disenchanting has ended - " .. n .. " items still to disenchant", 1, true), "with how many are left")
+	check(said("Go back to the Salvager before you disenchant the " .. n .. " items left"), "and says what to do in chat")
+	eq(Mock.sounds, sounds + 1, "with a sound")
+	check(logHas(ns, "salvager warning: " .. n .. " items to disenchant"), "logged")
+	check(not ns.D.AtSalvager(), "no longer at the Salvager")
+	Mock.advance(10)
+	eq(#Mock.warnings, w + 1, "once")
+	w = #Mock.warnings
+	-- nothing left to disenchant: a line in chat is enough
+	for _, it in ipairs(ns.D.Collect()) do ns.db.keep[it.id] = true end
+	arrive()
+	Mock.printed = {}
+	leave()
+	Mock.advance(4)
+	eq(#Mock.warnings, w, "nothing to disenchant: nothing on the screen")
+	check(said("Boosted Disenchanting has ended: disenchants no longer get"), "a line in chat")
+	ns.db.keep = {}
+	-- /des salvager warn off: nothing at all, and buying is left alone
+	local buying = ns.db.salvager
+	ns.Slash("salvager warn off")
+	eq(ns.db.salvagerWarn, false, "turned off")
+	eq(ns.db.salvager, buying, "buying by the Salvager unchanged")
+	arrive()
+	Mock.printed = {}
+	leave()
+	Mock.advance(4)
+	eq(#Mock.warnings, w, "off: no warning")
+	check(not said("Boosted Disenchanting has ended"), "not even in chat")
+	ns.Slash("salvager warn")
+	eq(ns.db.salvagerWarn, true, "a toggle turns it back on")
+	eq(ns.db.salvager, buying, "buying still unchanged")
+	-- in combat the client may keep buffs secret: that is not the end
+	arrive()
+	Mock.combat = true
+	Mock.buffs = { setmetatable({}, { __index = function() error("secret") end }) }
+	Mock.fire("UNIT_AURA", "player", { isFullUpdate = true })
+	Mock.advance(5)
+	eq(#Mock.warnings, w, "no warning while it cannot be read")
+	check(ns.D.AtSalvager(), "still counted as at the Salvager")
+	-- combat ends, and the buff really has gone
+	Mock.buffs = {}
+	Mock.combat = false
+	Mock.fire("PLAYER_REGEN_ENABLED")
+	Mock.advance(4)
+	eq(#Mock.warnings, w + 1, "the warning comes once combat is over")
+	Mock.buffs = {}
+end)
+
 io.write(string.format("%d checks passed, %d failed\n", passed, failed))
 TEST_FAILED = failed

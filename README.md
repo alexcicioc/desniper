@@ -21,7 +21,9 @@ and keeps track of what that really earned.
   house answers.
 - **Disenchant window**: one key per item for what is in your bags (bought
   items first), and a record of what every disenchant gave, however it was
-  cast.
+  cast. It sees the Arcane Salvager's buff (Boosted Disenchanting) by
+  itself, and warns when the buff ends while there is still something to
+  disenchant.
 - **Statistics**: real profit from what the disenchants gave against what
   was paid, per kind of item and per material, and a measured Arcane
   Salvager bonus. The disenchant tables are Classic's, corrected where

@@ -503,15 +503,7 @@ function Sell.Alert(c)
 		(risers ~= "") and (" (" .. risers .. ")") or ""))
 	local note = Sell.HourNote()
 	if note then print("  " .. note) end
-	local text = string.format("DE Sniper: materials up %s since you bought them - %s to disenchant and sell", Signed(c.pct):sub(2), Items(c.n))
-	if RaidWarningUtil and RaidWarningUtil.AddMessage then
-		pcall(RaidWarningUtil.AddMessage, text, ALERT_COLOR, 8)
-	elseif RaidNotice_AddMessage and RaidWarningFrame then
-		pcall(RaidNotice_AddMessage, RaidWarningFrame, text, ALERT_COLOR, 8)
-	end
-	if ns.db.sound and PlaySound then
-		pcall(PlaySound, (SOUNDKIT and SOUNDKIT.RAID_WARNING) or 8959)
-	end
+	ns.Warn(string.format("DE Sniper: materials up %s since you bought them - %s to disenchant and sell", Signed(c.pct):sub(2), Items(c.n)), ALERT_COLOR)
 	ns.Debug("sell alert: %d items, worth %d now against %d when bought (%+.1f%%)%s", c.n, c.nowV, c.thenV, c.pct,
 		(risers ~= "") and (": " .. risers) or "")
 	if Sell.IsShown() then Sell.Update() end

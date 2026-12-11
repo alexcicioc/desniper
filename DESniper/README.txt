@@ -1,4 +1,4 @@
-DE Sniper 0.14.1 - for WoW Forever (client 1.60.1)
+DE Sniper 0.14.2 - for WoW Forever (client 1.60.1)
 
 Finds auction house gear that is worth more disenchanted than it costs, and
 buys it one key press at a time, inside the margin you set.
@@ -156,6 +156,8 @@ ARCANE SALVAGER
   limits only because of it says "Salv." in its Status and on the READY
   line. Untick it when you will not be disenchanting at a Salvager.
   /des salvager on|off
+  /des salvager warn on|off - the warning when its buff ends (see
+  DISENCHANT WINDOW)
 
   How far to trust it: green armor (350 disenchants) gained +21% where
   +22% is counted. Green weapons were almost all two wands (48), which
@@ -180,6 +182,12 @@ DISENCHANT WINDOW (replaces Disenchantry)
     ends, so every disenchant is marked right for the statistics. Tick it by
     hand only if your Salvager's buff is not recognised; it unticks itself
     once the buff shows.
+  * When Boosted Disenchanting ends (you walked away, or it ran out) while
+    you still have items to disenchant, a warning in the middle of the
+    screen says so, with a sound while sounds are on: go back to the
+    Salvager before you disenchant more. With nothing left to disenchant,
+    a line in chat. A gap of a few seconds, or combat, does not count.
+    /des salvager warn off turns it off.
   * When to sell (top right): what you bought, its materials then and now,
     and the hours they sell for most (see WHEN TO SELL).
   Items you buy arrive in your mailbox first; take them out to see them here.

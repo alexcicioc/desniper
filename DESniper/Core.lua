@@ -10,7 +10,7 @@
 
 local ADDON, ns = ...
 
-ns.version = "0.14.1"
+ns.version = "0.14.2"
 
 local floor, min, max, abs = math.floor, math.min, math.max, math.abs
 
@@ -18,6 +18,19 @@ local function Print(msg)
 	print("|cff33ccffDE Sniper|r: " .. tostring(msg))
 end
 ns.Print = Print
+
+-- A message in the middle of the screen, with the raid warning sound while
+-- sounds are on (/des sound).
+function ns.Warn(text, color)
+	if RaidWarningUtil and RaidWarningUtil.AddMessage then
+		pcall(RaidWarningUtil.AddMessage, text, color, 8)
+	elseif RaidNotice_AddMessage and RaidWarningFrame then
+		pcall(RaidNotice_AddMessage, RaidWarningFrame, text, color, 8)
+	end
+	if ns.db and ns.db.sound and PlaySound then
+		pcall(PlaySound, (SOUNDKIT and SOUNDKIT.RAID_WARNING) or 8959)
+	end
+end
 
 -- The log: what the addon asks the auction house, what comes back (how many
 -- listings, the cheapest few, how long it took, timeouts), and what it
@@ -77,6 +90,7 @@ local defaults = {
 	dekey = "N",           -- the disenchant key while the disenchant window is open
 	deBound = false,       -- offer soulbound items for disenchanting too
 	atSalvager = false,    -- you said you are disenchanting at an Arcane Salvager
+	salvagerWarn = true,   -- warn when the Salvager's buff, Boosted Disenchanting, ends
 	statsPeriod = "7d",
 	minimap = true,        -- the button on the minimap
 	minimapAngle = 215,
@@ -3212,6 +3226,7 @@ local function PrintHelp()
 	print("  /des matrefresh 120 - re-price the materials in use at least this often (seconds)")
 	print("  /des longshots on||off - count drops under 1% chance, such as the Nexus Crystal from blues")
 	print("  /des salvager on||off - buy as if you disenchant at an Arcane Salvager (the Salvager column shows that profit either way)")
+	print("  /des salvager warn on||off - a warning when Boosted Disenchanting, the Salvager's buff, ends")
 	print("  /des panel - show or hide the latest purchases under the list")
 	print("  /des de - the disenchant window; /des dekey N sets its key")
 	print("  /des minimap - show or hide the minimap button")
@@ -3237,8 +3252,8 @@ local function PrintSettings()
 	Print(string.format("Min margin %d%%, min profit %s. %s.", db.minMargin, ns.Money(db.minProfit), ns.LimitsText()))
 	print(string.format("  cut %d%%, depth %d, conservative %s, convert %s, reserve %s, key %s",
 		db.cut, db.depth, OnOff(db.conservative), OnOff(db.convert), ns.Money(db.reserve), db.key or "none"))
-	print(string.format("  materials re-priced every %d s, long shots %s, Arcane Salvager %s",
-		db.matSecs, OnOff(db.longshots), OnOff(db.salvager)))
+	print(string.format("  materials re-priced every %d s, long shots %s, Arcane Salvager %s (warning when its buff ends %s)",
+		db.matSecs, OnOff(db.longshots), OnOff(db.salvager), OnOff(db.salvagerWarn)))
 	print(string.format("  auto refresh %s (quick check every %d s, full scan at most every %d s), sound %s",
 		OnOff(db.auto), db.autoSecs, db.fullSecs, OnOff(db.sound)))
 	print(string.format("  confirmations %s (%s now), disenchant results on item tooltips %s",
@@ -3365,6 +3380,16 @@ function ns.Slash(msg)
 		return
 	elseif cmd == "salvager" then
 		local v = string.lower(rest)
+		local word, arg = string.match(v, "^(%a+)%s*(%a*)$")
+		if word == "warn" or word == "warning" then
+			if arg == "on" then db.salvagerWarn = true elseif arg == "off" then db.salvagerWarn = false else db.salvagerWarn = not db.salvagerWarn end
+			if db.salvagerWarn then
+				Print("When Boosted Disenchanting, the Arcane Salvager's buff, ends while you still have items to disenchant, a warning in the middle of the screen says so; with nothing left, a line in chat.")
+			else
+				Print("No warning when Boosted Disenchanting ends. /des salvager warn on brings it back.")
+			end
+			return
+		end
 		local n = tonumber(v)
 		if n or v == "on" then
 			db.salvager = true
