@@ -10,7 +10,7 @@
 
 local ADDON, ns = ...
 
-ns.version = "0.13.0"
+ns.version = "0.14.0"
 
 local floor, min, max, abs = math.floor, math.min, math.max, math.abs
 
@@ -60,8 +60,7 @@ local defaults = {
 	depth = 1,             -- 1 = value a material at its lowest asking price; N = the price N units into its market
 	matSecs = 120,         -- re-price the materials behind the listed items at least this often
 	longshots = false,     -- count drops with under 1% chance (the Nexus Crystal on level 56+ blues)
-	salvager = false,      -- value items as if disenchanted at an Arcane Salvager
-	salvagerPct = 10,      -- assumed extra dust and essence from it, in percent (nobody has published the real figure)
+	salvager = false,      -- value items as if disenchanted at an Arcane Salvager (ns.SalvagerFactor)
 	conservative = true,   -- value materials at the lower of today's price and their recent median
 	convert = true,        -- count 3 lesser essences = 1 greater
 	matsMaxAge = 600,      -- seconds before material prices are scanned again
@@ -499,19 +498,25 @@ function ns.OutText(out, short)
 	return (#parts > 0) and table.concat(parts, ", ") or "nothing"
 end
 
--- Extra yield assumed from an Arcane Salvager for this drop, as a factor.
--- Players report that it sometimes gives extra dust or essence, and nothing
--- where the result is a single guaranteed item (the shard from a blue), so
--- it is applied to the ranged drops of green items only. The size of the
--- bonus is your own figure: none has been published.
-function ns.SalvagerFactor(quality, drop)
-	if not ns.db.salvager or quality ~= 2 or drop.max <= drop.min then return 1 end
-	return 1 + (ns.db.salvagerPct or 0) / 100
+-- What an Arcane Salvager adds to a drop, as a factor on its average.
+-- Measured from 398 disenchants of green items at one (December 2026): a
+-- stack of dust or essence can come one larger than the table's largest
+-- (Strange Dust 2-3 becomes 2-4, Soul Dust 1-2 becomes 1-3), each size about
+-- as often as the others and never two larger, so half a unit more on
+-- average: a third more on a 1-2 stack, a fifth on 2-3, a tenth on 4-6. For
+-- green armor (350 of them) that counts +22% where +21% came. Every shard
+-- came alone, from greens and blues alike: blue and epic items gain
+-- nothing. `at`: count it whatever the setting says.
+ns.SALVAGER_EXTRA = 0.5
+function ns.SalvagerFactor(quality, drop, at)
+	if not (at or ns.db.salvager) or quality ~= 2 or drop.max <= drop.min then return 1 end
+	return (drop.avg + ns.SALVAGER_EXTRA) / drop.avg
 end
 
 -- Returns: net value (after the AH cut), gross value, bracket, missing-price flag.
--- `plain` leaves the Arcane Salvager out.
-function ns.Value(quality, kind, ilvl, plain)
+-- `how`: true leaves the Arcane Salvager out, "salvager" counts it, nil
+-- follows the setting.
+function ns.Value(quality, kind, ilvl, how)
 	local b = ns.Bracket(quality, kind, ilvl)
 	if not b then return nil end
 	local gross, missing = 0, false
@@ -520,7 +525,8 @@ function ns.Value(quality, kind, ilvl, plain)
 		if ns.Counts(d) then
 			local p = ns.MatPrice(d.mat)
 			if p then
-				gross = gross + d.chance * d.avg * p * (plain and 1 or ns.SalvagerFactor(quality, d))
+				local f = (how == true) and 1 or ns.SalvagerFactor(quality, d, how == "salvager")
+				gross = gross + d.chance * d.avg * p * f
 			else
 				missing = true -- unknown price counts as zero
 			end
@@ -565,12 +571,11 @@ function ns.Reprice(row)
 	local value, gross, bracket, missing = ns.Value(row.quality, row.kind, row.ilvl)
 	row.value, row.gross, row.bracket, row.missing = value, gross, bracket, missing
 	row.maxPrice = ns.MaxPrice(value)
-	if ns.db.salvager then
-		row.plainValue = ns.Value(row.quality, row.kind, row.ilvl, true)
-		row.plainMax = ns.MaxPrice(row.plainValue)
-	else
-		row.plainValue, row.plainMax = nil, nil
-	end
+	-- without and with the Arcane Salvager, whatever the setting: the list
+	-- shows both (Profit, Salvager)
+	row.plainValue = ns.Value(row.quality, row.kind, row.ilvl, true)
+	row.salvValue = ns.Value(row.quality, row.kind, row.ilvl, "salvager")
+	row.plainMax = ns.db.salvager and ns.MaxPrice(row.plainValue) or nil
 	-- Items that disenchant into the same things are the same "kind": their
 	-- prices can be compared with each other.
 	if bracket then
@@ -1069,7 +1074,7 @@ end
 -- Columns the list can be sorted by (click a header), and the row field behind each.
 local SORT_FIELD = {
 	name = "sortName", ilvl = "ilvl", price = "shownPrice", value = "value",
-	profit = "profit", pct = "margin", change = "change", status = "status",
+	profit = "profit", salv = "salvProfit", pct = "margin", change = "change", status = "status",
 }
 ns.SORT_DEFAULT_ASC = { name = true, ilvl = true, price = true, status = true }
 
@@ -1085,6 +1090,7 @@ function ns.SortRows(list)
 		local r = list[i]
 		local profit = (r.value or 0) - (r.shownPrice or 0)
 		r.profit = profit
+		r.salvProfit = (r.salvValue or r.value or 0) - (r.shownPrice or 0)
 		r.margin = profit / max(r.shownPrice or 1, 1) * 100
 		r.change = (ns.PriceChange(r)) or 0
 		if field == "sortName" then r.sortName = string.lower(ns.RowName(r)) end
@@ -2733,7 +2739,7 @@ local function RecordPurchase(row, L)
 	log[#log + 1] = {
 		t = time(), item = L.link or ns.RowName(row), price = L.price, value = row.value or 0,
 		accepted = L.override and true or nil, -- bought by hand over the limit
-		id = row.id, bk = row.bkey, sc = ns.scope, salv = ns.db.salvager and (ns.db.salvagerPct or 0) or nil,
+		id = row.id, bk = row.bkey, sc = ns.scope, salv = ns.db.salvager and true or nil,
 		q = row.quality, kind = row.kind, ilvl = row.ilvl,
 		mp = ns.MatSnapshot(row.quality, row.kind, row.ilvl), -- material prices at the time
 		ask = ns.MatSnapshot(row.quality, row.kind, row.ilvl, nil, ns.SellPrice), -- their lowest asks (ns.Sell)
@@ -3014,7 +3020,7 @@ function ns.LimitsText()
 	if ns.Confirming() and db.jumpPct > 0 then
 		t = t .. string.format(", %s on +%d%% jump", db.jumpAction, db.jumpPct)
 	end
-	if db.salvager then t = t .. string.format(", Salvager +%d%% assumed", db.salvagerPct or 0) end
+	if db.salvager then t = t .. ", as if at an Arcane Salvager" end
 	-- how old the material prices behind the list are
 	local ids = ns.MatsNeededCached()
 	if ns.MatPass.left > 0 then
@@ -3135,8 +3141,8 @@ function ns.Breakdown(row)
 			if basis then right = right .. " (" .. basis .. ")" end
 		end
 		if not ns.Counts(d) then right = "long shot, not counted" end
-		if ns.SalvagerFactor(row.quality, d) > 1 then
-			qty = qty .. string.format(" +%d%% Salvager", ns.db.salvagerPct or 0)
+		if ns.SalvagerFactor(row.quality, d, true) > 1 then
+			qty = qty .. string.format(" (%d-%d at a Salvager)", d.min, d.max + 1)
 		end
 		lines[#lines + 1] = {
 			string.format("%s%% %s x%s", tostring(floor(d.chance * 1000 + 0.5) / 10), ns.MatName(d.mat), qty),
@@ -3144,13 +3150,15 @@ function ns.Breakdown(row)
 		}
 	end
 	lines[#lines + 1] = { "Expected value after " .. ns.db.cut .. "% cut", ns.Money(row.value) }
-	if ns.db.salvager then
-		local plain = ns.Value(row.quality, row.kind, row.ilvl, true)
-		if plain and plain ~= row.value then
+	local plain, salv = row.plainValue or row.value, row.salvValue or row.value
+	if plain and salv and salv > plain then
+		if ns.db.salvager then
 			lines[#lines + 1] = { "Without the Arcane Salvager", ns.Money(plain) }
 		else
-			lines[#lines + 1] = { "Arcane Salvager", "no gain on this kind of item" }
+			lines[#lines + 1] = { "At an Arcane Salvager", ns.Money(salv) }
 		end
+	else
+		lines[#lines + 1] = { "Arcane Salvager", "no gain: shards come one at a time" }
 	end
 	lines[#lines + 1] = { "Most this addon will pay", ns.Money(row.maxPrice) }
 	return lines
@@ -3203,7 +3211,7 @@ local function PrintHelp()
 	print("  /des cut 5, /des depth 1, /des conservative on||off, /des convert on||off")
 	print("  /des matrefresh 120 - re-price the materials in use at least this often (seconds)")
 	print("  /des longshots on||off - count drops under 1% chance, such as the Nexus Crystal from blues")
-	print("  /des salvager on||off||15 - value greens as if disenchanted at an Arcane Salvager, with your bonus %")
+	print("  /des salvager on||off - buy as if you disenchant at an Arcane Salvager (the Salvager column shows that profit either way)")
 	print("  /des panel - show or hide the latest purchases under the list")
 	print("  /des de - the disenchant window; /des dekey N sets its key")
 	print("  /des minimap - show or hide the minimap button")
@@ -3229,8 +3237,8 @@ local function PrintSettings()
 	Print(string.format("Min margin %d%%, min profit %s. %s.", db.minMargin, ns.Money(db.minProfit), ns.LimitsText()))
 	print(string.format("  cut %d%%, depth %d, conservative %s, convert %s, reserve %s, key %s",
 		db.cut, db.depth, OnOff(db.conservative), OnOff(db.convert), ns.Money(db.reserve), db.key or "none"))
-	print(string.format("  materials re-priced every %d s, long shots %s, Arcane Salvager %s (+%d%%)",
-		db.matSecs, OnOff(db.longshots), OnOff(db.salvager), db.salvagerPct or 0))
+	print(string.format("  materials re-priced every %d s, long shots %s, Arcane Salvager %s",
+		db.matSecs, OnOff(db.longshots), OnOff(db.salvager)))
 	print(string.format("  auto refresh %s (quick check every %d s, full scan at most every %d s), sound %s",
 		OnOff(db.auto), db.autoSecs, db.fullSecs, OnOff(db.sound)))
 	print(string.format("  confirmations %s (%s now), disenchant results on item tooltips %s",
@@ -3358,20 +3366,19 @@ function ns.Slash(msg)
 	elseif cmd == "salvager" then
 		local v = string.lower(rest)
 		local n = tonumber(v)
-		if n then
-			db.salvagerPct = max(0, min(floor(n), 500))
-			db.salvager = true
-		elseif v == "on" then
+		if n or v == "on" then
 			db.salvager = true
 		elseif v == "off" then
 			db.salvager = false
 		else
 			db.salvager = not db.salvager
 		end
+		ns.ApplyLimits()
 		if db.salvager then
-			Print(string.format("Valuing green items as if disenchanted at an Arcane Salvager: +%d%% dust and essence. That figure is yours to set (/des salvager 15); no official one exists.", db.salvagerPct))
+			Print("Buying as if you disenchant at an Arcane Salvager: each stack of dust or essence from a green item one larger at most, as your disenchants there showed. Blue and epic items gain nothing.")
+			if n then Print("There is no % to set any more: the bonus comes from what your disenchants gave (/des stats).") end
 		else
-			Print("Arcane Salvager not counted.")
+			Print("Buying as if you disenchant anywhere. The Salvager column still shows what each item makes at one.")
 		end
 	elseif cmd == "confirm" then
 		local v = string.lower(rest)
@@ -3656,7 +3663,7 @@ local function LogSession()
 		OnOff(db.auto), db.autoSecs or 0, db.fullSecs or 0, db.minMargin or 0, db.minProfit or 0,
 		db.maxItemPrice or 0, db.reserve or 0, db.jumpPct or 0, tostring(db.jumpAction), db.bulk or 0,
 		tostring(db.confirm), table.concat(q, " "), OnOff(db.longshots),
-		db.salvager and ((db.salvagerPct or 0) .. "%") or "off",
+		OnOff(db.salvager),
 		((db.sellAlert or 0) > 0) and string.format("%s%% and %d", tostring(db.sellAlert), db.sellMin or 0) or "off")
 end
 

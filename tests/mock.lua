@@ -100,6 +100,8 @@ function Methods.Enable(self) self._enabled = true end
 function Methods.Disable(self) self._enabled = false end
 function Methods.IsEnabled(self) return self._enabled end
 function Methods.SetText(self, t) self._text = t end
+function Methods.SetTextColor(self, r, g, b) self._color = { r, g, b } end
+function Methods.GetTextColor(self) local c = self._color or { 1, 1, 1 } return c[1], c[2], c[3] end
 function Methods.GetText(self) return self._text end
 function Methods.CreateFontString(self) return NewWidget("FontString") end
 function Methods.CreateTexture(self) return NewWidget("Texture") end

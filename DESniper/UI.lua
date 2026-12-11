@@ -6,7 +6,7 @@ local UI = {}
 ns.UI = UI
 
 local ROWS, ROW_H = 14, 18
-local WIDTH = 676
+local WIDTH = 746
 local TOP = 146 -- where the first row starts
 local LOG_LINES, LOG_LINE_H = 5, 14
 local LOG_TOP = TOP + ROWS * ROW_H + 20 -- where the purchases panel starts
@@ -19,10 +19,12 @@ local COLS = {
 	{ id = "price",  x = 232, w = 72,  justify = "RIGHT", title = "Price" },
 	{ id = "value",  x = 308, w = 72,  justify = "RIGHT", title = "DE value" },
 	{ id = "profit", x = 384, w = 66,  justify = "RIGHT", title = "Profit" },
-	{ id = "pct",    x = 454, w = 40,  justify = "RIGHT", title = "%" },
-	{ id = "change", x = 498, w = 60,  justify = "RIGHT", title = "Change",
+	{ id = "salv",   x = 454, w = 66,  justify = "RIGHT", title = "Salvager",
+		tip = "The profit when you disenchant it at an Arcane Salvager. It adds to the dust and essence of green items - each stack can come one larger - and nothing to shards, so blue and epic items make the same as without it (grey). Light blue: more than without it. With Arcane Salvager ticked, buying goes by this and Profit shows the same." },
+	{ id = "pct",    x = 524, w = 40,  justify = "RIGHT", title = "%" },
+	{ id = "change", x = 568, w = 60,  justify = "RIGHT", title = "Change",
 		tip = "Price against the last one you paid for an item of the same kind (same disenchant results) within the hour. Pale yellow: up under 1%, orange: up 1-5%, red: up 5% or more, green: cheaper." },
-	{ id = "status", x = 566, w = 104, justify = "LEFT",  title = "Status" },
+	{ id = "status", x = 636, w = 104, justify = "LEFT",  title = "Status" },
 }
 
 -- The purchases panel lines up with the list.
@@ -32,9 +34,9 @@ local LOG_COLS = {
 	{ id = "paid",   x = 232, w = 72,  justify = "RIGHT", title = "Paid" },
 	{ id = "value",  x = 308, w = 72,  justify = "RIGHT", title = "Expected" },
 	{ id = "profit", x = 384, w = 66,  justify = "RIGHT", title = "Profit" },
-	{ id = "pct",    x = 454, w = 40,  justify = "RIGHT", title = "%" },
-	{ id = "change", x = 498, w = 60,  justify = "RIGHT", title = "vs last" },
-	{ id = "note",   x = 566, w = 104, justify = "LEFT",  title = "" },
+	{ id = "pct",    x = 524, w = 40,  justify = "RIGHT", title = "%" },
+	{ id = "change", x = 568, w = 60,  justify = "RIGHT", title = "vs last" },
+	{ id = "note",   x = 636, w = 104, justify = "LEFT",  title = "" },
 }
 
 local QUALITY_COLOR = { [2] = "ff1eff00", [3] = "ff0070dd", [4] = "ffa335ee" }
@@ -177,7 +179,7 @@ end
 -- Leave whatever settings box is being typed in (which also applies it).
 function UI.ClearFocus()
 	if not frame then return end
-	for _, box in ipairs({ frame.margin, frame.minProfit, frame.autoSecs, frame.salvPct }) do
+	for _, box in ipairs({ frame.margin, frame.minProfit, frame.autoSecs }) do
 		if box and box:HasFocus() then box:ClearFocus() end
 	end
 end
@@ -281,7 +283,8 @@ local function ShowLogTooltip(self)
 		GameTooltip:AddDoubleLine("Worth now / real profit", ns.Money(worth) .. " / " .. ns.Money(worth - e.price), 1, 1, 1, 1, 1, 1)
 	end
 	if e.salv then
-		GameTooltip:AddLine(string.format("Valued with the Arcane Salvager (+%d%%) counted.", e.salv), 0.25, 0.82, 1, true)
+		GameTooltip:AddLine((type(e.salv) == "number") and string.format("Valued with the Arcane Salvager (+%d%%) counted.", e.salv)
+			or "Valued as if disenchanted at an Arcane Salvager.", 0.25, 0.82, 1, true)
 	end
 	if e.accepted then
 		GameTooltip:AddLine("Bought by hand over your limits (Accept).", 1, 0.6, 0.3, true)
@@ -537,28 +540,14 @@ local function Build()
 	end)
 	local function SalvTip(self)
 		SimpleTooltip(self, "Arcane Salvager",
-			"Tick it to see the list as if you disenchant at an Arcane Salvager: the dust and essence from green items count this much more.",
-			"No official figure exists, so the % is your own guess - set it to what you see. Blue and epic items (one guaranteed shard) are not changed: players report no bonus there.",
-			"While ticked, buying uses these values too. Items that pass only because of it say Salv. in blue.")
+			"Tick it to buy as if you disenchant at an Arcane Salvager: each stack of dust or essence from a green item counts one larger at most, as your disenchants there showed. Blue and epic items gain nothing: their shards come one at a time.",
+			"The Salvager column shows that profit either way. While ticked, buying goes by it, and items that pass only because of it say Salv. in blue.")
 	end
 	frame.salv:SetScript("OnEnter", SalvTip)
 	frame.salv:SetScript("OnLeave", HideTooltip)
 	local l5 = Text(frame, "GameFontNormalSmall")
 	l5:SetPoint("LEFT", frame.salv, "RIGHT", 2, 0)
-	l5:SetText("Arcane Salvager +")
-	frame.salvPct = MakeEdit(30, true, 3, function(text)
-		local n = tonumber(text)
-		if n and n >= 0 and n <= 500 then
-			ns.db.salvagerPct = math.floor(n)
-			ns.ApplyLimits()
-		end
-	end)
-	frame.salvPct:SetPoint("LEFT", l5, "RIGHT", 8, 0)
-	frame.salvPct:SetScript("OnEnter", SalvTip)
-	frame.salvPct:SetScript("OnLeave", HideTooltip)
-	local l6 = Text(frame, "GameFontNormalSmall")
-	l6:SetPoint("LEFT", frame.salvPct, "RIGHT", 3, 0)
-	l6:SetText("%")
+	l5:SetText("Arcane Salvager")
 
 	------------------------------------------------------------------
 	-- Status, notice, list
@@ -795,7 +784,6 @@ function UI.Sync()
 	if not frame.margin:HasFocus() then frame.margin:SetText(tostring(db.minMargin)) end
 	if not frame.minProfit:HasFocus() then frame.minProfit:SetText(ns.PlainMoney(db.minProfit)) end
 	if not frame.autoSecs:HasFocus() then frame.autoSecs:SetText(tostring(db.autoSecs)) end
-	if not frame.salvPct:HasFocus() then frame.salvPct:SetText(tostring(db.salvagerPct or 0)) end
 	frame.auto:SetChecked(db.auto and true or false)
 	frame.salv:SetChecked(db.salvager and true or false)
 end
@@ -887,6 +875,10 @@ function UI.Update()
 			local margin = profit / math.max(row.shownPrice or 1, 1) * 100
 			local tint = (profit < 0) and "ffff6060" or (row.alive and "ff40ff40" or "ffb0b0b0")
 			SetMoney(rf.cells.profit, profit, tint)
+			-- light blue where the Salvager adds, grey where it adds nothing
+			local salvProfit = (row.salvValue or row.value or 0) - (row.shownPrice or 0)
+			local gains = (row.salvValue or 0) > (row.plainValue or row.value or 0)
+			SetMoney(rf.cells.salv, salvProfit, (not gains) and "ff909090" or (salvProfit < 0 and "ffff6060") or SALV_COLOR)
 			rf.cells.pct:SetText("|c" .. tint .. string.format("%.0f%%", margin) .. "|r")
 			rf.cells.change:SetText(ns.ChangeText(delta, pct, grade))
 			local label, statusColor = StatusLabel(row)
@@ -945,7 +937,9 @@ function UI.Update()
 				c.change:SetText(ns.ChangeText(delta, pct, grade))
 				local notes = {}
 				if e.accepted then notes[#notes + 1] = "|cffff9020by hand|r" end
-				if e.salv then notes[#notes + 1] = "|c" .. SALV_COLOR .. "Salv. +" .. e.salv .. "%|r" end
+				if e.salv then
+					notes[#notes + 1] = "|c" .. SALV_COLOR .. "Salv." .. ((type(e.salv) == "number") and (" +" .. e.salv .. "%") or "") .. "|r"
+				end
 				if e.out then
 					local real = ns.OutValue(e.out) - e.price
 					notes[#notes + 1] = "|c" .. ((real < 0) and "ffff6060" or "ff40ff40") .. "DE'd " .. ((real < 0) and "-" or "+") .. ns.PlainMoney(real) .. "|r"

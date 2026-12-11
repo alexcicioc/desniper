@@ -1505,21 +1505,28 @@ scenario("arcane salvager", function()
 	scan(ns)
 	eq(ns.B.row and ns.B.row.id, 1003, "only the blue passes without it")
 	eq((ns.Value(2, "armor", 28)), 1045, "green value without it")
+	-- what the Salvager adds: each dust and essence stack one larger at most,
+	-- so half a unit more of each on average (after the 5% cut)
+	local extra = 0.95 * (0.75 * 0.5 * ns.MatPrice(11083) + 0.20 * 0.5 * ns.MatPrice(11082))
+	local salvValue = (ns.Value(2, "armor", 28, "salvager"))
+	check(math.abs(salvValue - 1045 - extra) <= 1, "with it, whatever the setting: " .. salvValue .. " = 1045 + " .. extra)
 	DESniperFrame.salv:Click()
 	-- the mock checkbox does not flip itself
 	DESniperFrame.salv:SetChecked(true)
 	DESniperFrame.salv:GetScript("OnClick")(DESniperFrame.salv)
 	check(ns.db.salvager, "ticked")
-	eq((ns.Value(2, "armor", 28)), 1130, "dust and essence +10% on greens")
+	eq((ns.Value(2, "armor", 28)), salvValue, "ticked: values count it")
 	eq((ns.Value(2, "armor", 28, true)), 1045, "plain value still available")
 	eq((ns.Value(3, "armor", 33)), 5700, "a blue's single shard is unchanged")
+	eq((ns.Value(3, "armor", 33, "salvager")), 5700, "the Salvager adds nothing to it")
 	local green
 	for _, r in ipairs(ns.S.rows) do if r.id == 1001 then green = r end end
 	check(green and green.alive, "the green is now buyable")
-	eq(green.maxPrice, 904, "with the higher limit")
+	eq(green.maxPrice, ns.MaxPrice(salvValue), "with the higher limit")
+	check(green.maxPrice > green.plainMax and 870 > green.plainMax, "which 870 passes only with it")
 	check(ns.NeedsSalvager(green), "marked as passing only with the Salvager")
 	ns.UI.Update()
-	check(ns.LimitsText():find("Salvager +10%", 1, true), "the header says it is assumed")
+	check(ns.LimitsText():find("as if at an Arcane Salvager", 1, true), "the header says it is counted")
 	local lines = ns.Breakdown(green)
 	local saw = false
 	for _, l in ipairs(lines) do if l[1]:find("Without the Arcane Salvager", 1, true) then saw = true end end
@@ -1531,15 +1538,28 @@ scenario("arcane salvager", function()
 	press(ns)
 	Mock.advance(2)
 	eq(Mock.calls("bid"), 2, "both bought")
-	eq(ns.db.log[2].salv, 10, "the log notes the Salvager was counted")
-	ns.Slash("salvager 20")
-	eq(ns.db.salvagerPct, 20, "/des salvager 20")
-	DESniperFrame.salvPct:SetText("15")
-	DESniperFrame.salvPct:GetScript("OnEditFocusLost")(DESniperFrame.salvPct)
-	eq(ns.db.salvagerPct, 15, "the % box")
+	eq(ns.db.log[2].salv, true, "the log notes the Salvager was counted")
+	eq(DESniperFrame.salvPct, nil, "no % box any more")
 	ns.Slash("salvager off")
 	check(not ns.db.salvager, "/des salvager off")
 	eq((ns.Value(2, "armor", 28)), 1045, "back to plain values")
+	Mock.printed = {}
+	ns.Slash("salvager 20")
+	check(ns.db.salvager, "/des salvager 20 turns it on")
+	local gone = false
+	for _, line in ipairs(Mock.printed) do
+		if line:find("There is no % to set any more", 1, true) then gone = true end
+	end
+	check(gone, "and says the % is gone")
+	-- purchases valued with an old % keep it in the panel
+	ns.db.log[1].salv = 18
+	ns.UI.Update()
+	local notes = {}
+	for _, l in ipairs(ns.UI.logLines) do
+		if l:IsShown() and l.cells.note:GetText() then notes[#notes + 1] = l.cells.note:GetText() end
+	end
+	local joined = table.concat(notes, " | ")
+	check(joined:find("Salv. +18%", 1, true) and joined:find("Salv.|r", 1, true), "old and new marks: " .. joined)
 end)
 
 scenario("best first stays quiet while nothing changes", function()
@@ -1952,13 +1972,16 @@ scenario("statistics from real disenchants", function()
 	eq(r2.salv.yes.n, 30, "thirty with the Salvager")
 	local salvLine
 	for _, l in ipairs(ns.Stats.Lines(r2)) do if l:find("Arcane Salvager", 1, true) then salvLine = l end end
-	check(salvLine and salvLine:find("from the Salvager", 1, true), "and a measured figure: " .. tostring(salvLine))
+	check(salvLine and salvLine:find("came +40% over the table's average in 30 disenchants, against +33% counted", 1, true),
+		"what came against what is counted: " .. tostring(salvLine))
+	check(salvLine:find("; without it +35% in 13", 1, true), "and without it")
 	local rows2 = ns.Stats.Rows(r2)
 	eq(#rows2, 6, "every line at once: bought, disenchanted, day's prices, waiting, other, Salvager")
 	eq(rows2[5].label, "Other disenchants", "the records without a purchase")
 	eq(rows2[6].label, "Arcane Salvager", "the Salvager last")
 	eq(rows2[6].n, 30, "thirty at it")
-	check(rows2[6].note and rows2[6].note:find("bonus", 1, true), "with the bonus measured: " .. tostring(rows2[6].note))
+	eq(rows2[6].note, "+33% counted", "what the addon counts, next to what came")
+	check(rows2[6].tip and rows2[6].tip:find("^Dust and essence from greens at it came %+40%%"), "the tooltip: " .. tostring(rows2[6].tip))
 	ns.db.statsPeriod = "all"
 	ns.Stats.Invalidate()
 	check(sl[6]:IsShown(), "all six lines fit in the window")
@@ -2002,7 +2025,7 @@ scenario("statistics: nothing disenchanted yet, then other disenchants", functio
 	eq(sl[5].cells.n:GetText(), "5", "five at it")
 	eq(sl[5].cells.profit:GetText(), "too few to tell", "no bonus from five")
 	sl[5]:GetScript("OnEnter")(sl[5])
-	check(GameTooltip._lines[2] and GameTooltip._lines[2].left:find("From 30 disenchants", 1, true), "its tooltip says from when")
+	check(GameTooltip._lines[2] and GameTooltip._lines[2].left:find("too few to tell yet: from 30 on", 1, true), "its tooltip says from when")
 end)
 
 scenario("minimap button", function()
@@ -2695,8 +2718,8 @@ scenario("item tooltips: missing prices, long shots, the Arcane Salvager", funct
 	priced(ns)
 	ns.db.salvager = true
 	b = hover(1001)
-	eq(b and b[5][2], "11s 30c", "dust and essence 10% up")
-	eq(b and b[6][1], "Includes the Arcane Salvager bonus (+10%)", "and says so")
+	eq(b and b[5][2], ns.PlainMoney(ns.Value(2, "armor", 28, "salvager")), "dust and essence counted one larger at most")
+	eq(b and b[6][1], "Counts the Arcane Salvager: one more dust or essence at most", "and says so")
 	eq(b and b[5][2], ns.PlainMoney(ns.Value(2, "armor", 28)), "still the sniper's value")
 	b = hover(1003)
 	eq(b and #b, 3, "no Salvager line where it adds nothing (a blue)")
@@ -3731,6 +3754,105 @@ scenario("an item ignored before the client knew its name is listed by name", fu
 	eq(ns.db.ignore[1014], nil, "not ignored")
 	ns.Slash("unignore 1014")
 	check(said("Unseen Gloves was not ignored."), "twice: it says so")
+end)
+
+scenario("the Salvager column: the profit at an Arcane Salvager next to Profit", function()
+	world()
+	local ns = start()
+	ns.Slash("margin 5")
+	Mock.auction(1001, 600)  -- a green: its dust and essence gain at a Salvager
+	Mock.auction(1003, 5100) -- a blue: one shard, nothing to gain
+	scan(ns)
+	check(not ns.db.salvager, "Arcane Salvager not ticked")
+	local green, blue
+	for _, r in ipairs(ns.S.rows) do
+		if r.id == 1001 then green = r elseif r.id == 1003 then blue = r end
+	end
+	check(green and green.alive and blue and blue.alive, "both buyable")
+	eq(green.value, green.plainValue, "buying goes by the plain value")
+	check(green.salvValue > green.plainValue, "the green is worth more at a Salvager")
+	eq(blue.salvValue, blue.plainValue, "the blue is not")
+	check(green.plainValue - 600 < 5700 - 5100 and green.salvValue - 600 > 5700 - 5100,
+		"the blue makes more without a Salvager, the green more with one")
+	ns.UI.Update()
+	local function cells(row)
+		for _, rf in ipairs(ns.UI.rowFrames) do
+			if rf.row == row and rf:IsShown() then return rf.cells end
+		end
+	end
+	local gc, bc = cells(green), cells(blue)
+	eq(gc.salv:GetText(), ns.Money(green.salvValue - 600), "the green's profit at a Salvager")
+	eq(gc.profit:GetText(), ns.Money(green.plainValue - 600), "next to its plain profit")
+	local r, g, b = gc.salv:GetTextColor()
+	check(r < 0.3 and g > 0.8 and b > 0.95, "light blue: the Salvager adds")
+	eq(bc.salv:GetText(), bc.profit:GetText(), "the blue makes the same at a Salvager")
+	r, g, b = bc.salv:GetTextColor()
+	check(math.abs(r - g) < 0.01 and math.abs(g - b) < 0.01 and r < 0.7, "grey: it adds nothing")
+
+	-- the header explains it and sorts by it
+	local headers = {}
+	for _, w in ipairs(Mock.widgets()) do
+		if w.col then headers[w.col] = w end
+	end
+	check(headers.salv, "a Salvager header")
+	headers.salv:GetScript("OnEnter")(headers.salv)
+	local tip = {}
+	for _, l in ipairs(GameTooltip._lines or {}) do tip[#tip + 1] = l.left or "" end
+	check(table.concat(tip, " "):find("nothing to shards", 1, true), "its tooltip says what gains: " .. table.concat(tip, " / "))
+	eq(ns.S.rows[1], blue, "by profit: the blue first")
+	headers.salv:GetScript("OnClick")(headers.salv)
+	eq(ns.db.sort, "salv", "click: by profit at a Salvager")
+	eq(ns.S.rows[1], green, "the green first")
+	headers.salv:GetScript("OnClick")(headers.salv)
+	eq(ns.S.rows[1], blue, "click again: reversed")
+
+	-- hovering a row: the Salvager's sizes and value
+	local function has(lines, left, right)
+		for _, l in ipairs(lines) do
+			if l[1]:find(left, 1, true) and (not right or l[2] == right) then return true end
+		end
+		return false
+	end
+	local gl = ns.Breakdown(green)
+	check(has(gl, "Soul Dust x1-2 (1-3 at a Salvager)"), "the dust's sizes at a Salvager")
+	check(has(gl, "Large Glimmering Shard x1") and not has(gl, "Shard x1 ("), "the shard's unchanged")
+	check(has(gl, "At an Arcane Salvager", ns.Money(green.salvValue)), "and the value there")
+	check(has(ns.Breakdown(blue), "Arcane Salvager", "no gain: shards come one at a time"), "the blue gains nothing")
+
+	-- ticked, buying goes by it: Profit and Salvager agree
+	ns.Slash("salvager on")
+	eq(green.value, green.salvValue, "/des salvager on: values at once")
+	ns.UI.Update()
+	gc = cells(green)
+	eq(gc.profit:GetText(), gc.salv:GetText(), "Profit shows the same")
+	check(has(ns.Breakdown(green), "Without the Arcane Salvager", ns.Money(green.plainValue)), "the row then shows the value without it")
+	ns.Slash("salvager off")
+	eq(green.value, green.plainValue, "/des salvager off: plain again at once")
+end)
+
+scenario("the Salvager adds half a unit to each dust and essence stack of a green", function()
+	world()
+	local ns = start()
+	-- every material at 100, no essence conversion: the value is the expected number of units
+	ns.db.convert = false
+	for _, id in ipairs(ns.MAT_ORDER) do ns.sdb.mats[id] = { price = 100, t = time(), med = 100 } end
+	local function units(q, kind, ilvl, how)
+		local _, gross = ns.Value(q, kind, ilvl, how)
+		return gross / 100
+	end
+	local function near(a, b) return math.abs(a - b) < 0.011 end
+	-- armor 16-20: Strange Dust 2-3 (75%), Greater Magic Essence 1-2 (20%), shard (5%)
+	check(near(units(2, "armor", 18, true), 0.75 * 2.5 + 0.20 * 1.5 + 0.05), "plain: " .. units(2, "armor", 18, true))
+	check(near(units(2, "armor", 18, "salvager"), 0.75 * 3.0 + 0.20 * 2.0 + 0.05), "2-3 counts as 2-4, 1-2 as 1-3")
+	-- armor 21-25: Strange Dust 4-6, a tenth more
+	check(near(units(2, "armor", 23, "salvager") - units(2, "armor", 23, true), 0.75 * 0.5 + 0.15 * 0.5), "half a unit on 4-6 too")
+	-- blues and epics: shards only, unchanged
+	eq(units(3, "armor", 33, "salvager"), units(3, "armor", 33, true), "a blue: the same")
+	eq(units(4, "armor", 50, "salvager"), units(4, "armor", 50, true), "an epic: the same")
+	-- the setting decides what nil means
+	check(near(units(2, "armor", 18), units(2, "armor", 18, true)), "unticked: plain")
+	ns.db.salvager = true
+	check(near(units(2, "armor", 18), units(2, "armor", 18, "salvager")), "ticked: with it")
 end)
 
 io.write(string.format("%d checks passed, %d failed\n", passed, failed))

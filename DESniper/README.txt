@@ -1,4 +1,4 @@
-DE Sniper 0.13.0 - for WoW Forever (client 1.60.1)
+DE Sniper 0.14.0 - for WoW Forever (client 1.60.1)
 
 Finds auction house gear that is worth more disenchanted than it costs, and
 buys it one key press at a time, inside the margin you set.
@@ -36,8 +36,8 @@ THE WINDOW
                   the AH cut. 10 means a 10s item must be worth at least 11s.
   Min profit      smallest expected profit per item, e.g. 1s, 50c, 1g 20s
   Auto refresh    keep looking by itself, every N seconds (see below)
-  Arcane Salvager value items as if you disenchant at an Arcane Salvager,
-                  with your own guess of its bonus (see below)
+  Arcane Salvager buy as if you disenchant at an Arcane Salvager (see
+                  ARCANE SALVAGER)
   Purchases       show or hide the latest purchases under the list
   Disenchant      the disenchant window (see below)
   Statistics      profit from what your disenchants really gave (see below)
@@ -63,6 +63,10 @@ THE LIST
   moves up and is bought next. The same happens when a live check or a
   quick check finds a price different from the one listed.
 
+  Salvager    the profit when you disenchant the item at an Arcane
+              Salvager. Light blue where it makes more than the Profit
+              column, grey where the Salvager adds nothing (blue and epic
+              items). Click its header to buy the best of those first.
   Change      how the price compares with the last one you paid for an item
               of the same kind (same disenchant results) within the hour.
               The Price column and the READY line take the same colour:
@@ -132,19 +136,33 @@ LATEST PURCHASES
   /des panel) hides it. /des log prints more of it in chat.
 
 ARCANE SALVAGER
-  Tick it to see (and buy from) the list as if you disenchant at an Arcane
-  Salvager. Nobody has published how much it adds - the tooltip only says
-  "more efficient disenchanting" - so the % next to it is your own guess,
-  10 to start with. Set it to what you see in your bags.
-  * It is applied to the dust and essence from green items only. Players
-    report no bonus where the result is one guaranteed item, which is the
-    shard from a blue or the shards from epics, so those are not changed.
-  * Values that include it show in light blue. An item that passes your
-    limits only because of it says "Salv." in its Status, and the READY line
-    says so too. Hovering a row shows the value without it.
-  * While ticked, buying uses these values. Untick it when you will not be
-    disenchanting at a Salvager.
-  /des salvager on|off, /des salvager 15 (sets the % and turns it on)
+  Not every item gains from it. Measured from 398 disenchants of green
+  items at a Salvager (December 2026):
+  * A stack of dust or essence can come one larger than without it, never
+    two: Strange Dust 2-3 becomes 2-4, Soul Dust 1-2 becomes 1-3, Strange
+    Dust 4-6 becomes 4-7. Every size comes about as often as the others,
+    so it adds half a unit on average - a third more on a 1-2 stack, a
+    fifth on 2-3, a tenth on 4-6.
+  * Shards never gain: every shard came alone, from greens and blues alike.
+    Blue items (one shard, or a Nexus Crystal now and then) and epics make
+    the same with or without it.
+  * Which material you get is not changed, only how many.
+  The Salvager column shows each item's profit at a Salvager, worked out
+  that way; hovering a row shows the sizes (e.g. "x1-2 (1-3 at a
+  Salvager)") and the value there.
+
+  Tick Arcane Salvager to buy by it: values and limits then count it,
+  values that include it show in light blue, and an item that passes your
+  limits only because of it says "Salv." in its Status and on the READY
+  line. Untick it when you will not be disenchanting at a Salvager.
+  /des salvager on|off
+
+  How far to trust it: green armor (350 disenchants) gained +21% where
+  +22% is counted. Green weapons were almost all two wands (48), which
+  gained only +8% where +30% is counted - too few to tell whether weapons
+  gain less. The statistics keep this comparison up to date (see
+  STATISTICS); disenchanting green weapons and epics at a Salvager is what
+  would settle them.
 
 DISENCHANT WINDOW (replaces Disenchantry)
   Open it with the Disenchant button or /des de. It lists what in your bags
@@ -202,10 +220,11 @@ STATISTICS
     real profit; the line under it is the same at the prices of the day.
   * Waiting to disenchant: bought in the last 30 days, not done yet.
   * Other disenchants: items not bought with DE Sniper.
-  * Arcane Salvager: once 30 or more green disenchants are marked as done at
-    a Salvager, it compares their dust and essence with the ones done without
-    it - your measured bonus (in the Profit column), to put into the
-    Salvager % box.
+  * Arcane Salvager: the dust and essence of green items disenchanted at a
+    Salvager against the tables' average (vs avg), next to what the addon
+    counts for it (one more per stack at most), for armor and weapons
+    apart once there are 30. Close together means the Salvager column is
+    fair; far apart over hundreds means the rule is wrong for those items.
   vs avg says whether your disenchants gave more or less than the tables the
   addon values items with. A few dozen disenchants are mostly luck; over
   hundreds, a kind or a material that stays far off means the table is

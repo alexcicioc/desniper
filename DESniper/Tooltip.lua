@@ -93,7 +93,7 @@ function TT.Lines(id, link)
 	if ns.db.salvager and net then
 		local plain = ns.Value(f.quality, f.kind, f.ilvl, true)
 		if plain and plain ~= net then
-			lines[#lines + 1] = { string.format("Includes the Arcane Salvager bonus (+%d%%)", ns.db.salvagerPct or 0), nil, SALVAGER }
+			lines[#lines + 1] = { "Counts the Arcane Salvager: one more dust or essence at most", nil, SALVAGER }
 		end
 	end
 	return lines

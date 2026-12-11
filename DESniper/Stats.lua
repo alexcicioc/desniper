@@ -47,7 +47,12 @@ function St.Compute(period)
 		stock = { n = 0, paid = 0, ev = 0 },                           -- bought, not disenchanted yet
 		all = { n = 0, at = 0, avg = 0 },                              -- every disenchant of a known item
 		kinds = {}, mats = {},
-		salv = { yes = { n = 0, got = 0, exp = 0 }, no = { n = 0, got = 0, exp = 0 } },
+		-- green dust and essence: got, the table's average (exp) and what the
+		-- addon counts at a Salvager (counted); at it by armor and weapons too
+		salv = {
+			yes = { n = 0, got = 0, exp = 0, counted = 0 }, no = { n = 0, got = 0, exp = 0, counted = 0 },
+			armor = { n = 0, got = 0, exp = 0, counted = 0 }, weapon = { n = 0, got = 0, exp = 0, counted = 0 },
+		},
 	}
 	local log = db.log
 	for i = 1, #log do
@@ -113,17 +118,21 @@ function St.Compute(period)
 				end
 				-- the Arcane Salvager: dust and essence from greens, with and without it
 				if d.q == 2 then
-					local got, exp = 0, 0
+					local got, exp, counted = 0, 0, 0
 					for j = 1, #bracket.drops do
 						local dr = bracket.drops[j]
 						if dr.max > dr.min then
 							got = got + ((d.out or {})[dr.mat] or 0)
 							exp = exp + dr.chance * dr.avg
+							counted = counted + dr.chance * dr.avg * ns.SalvagerFactor(2, dr, true)
 						end
 					end
 					if exp > 0 then
-						local s = d.salv and r.salv.yes or r.salv.no
-						s.n, s.got, s.exp = s.n + 1, s.got + got, s.exp + exp
+						local groups = { d.salv and r.salv.yes or r.salv.no, d.salv and r.salv[d.kind] or nil }
+						for g = 1, #groups do
+							local s = groups[g]
+							s.n, s.got, s.exp, s.counted = s.n + 1, s.got + got, s.exp + exp, s.counted + counted
+						end
 					end
 				end
 			end
@@ -192,16 +201,40 @@ function St.Lines(r)
 	if o.n > 0 then
 		lines[#lines + 1] = string.format("Other disenchants (not bought with DE Sniper): %d, materials worth %s today.", o.n, ns.Money(o.now))
 	end
-	local y, n = r.salv.yes, r.salv.no
+	local y = r.salv.yes
 	if y.n > 0 then
-		local gy = Pct(y.got - y.exp, y.exp)
-		local gn = Pct(n.got - n.exp, n.exp)
-		local measured = (gy or 0) - (gn or 0)
-		lines[#lines + 1] = string.format("|c%sArcane Salvager|r: green dust and essence %s of the average in %d disenchants with it, %s in %d without%s.",
-			Kit.SALV_COLOR, Signed(gy), y.n, n.n > 0 and Signed(gn) or "-", n.n,
-			(y.n >= 30) and string.format(" - about %+.0f%% from the Salvager", measured) or " (too few with it to tell yet)")
+		lines[#lines + 1] = string.format("|c%sArcane Salvager|r: %s.", Kit.SALV_COLOR, St.SalvagerText(r))
 	end
 	return lines
+end
+
+-- What the Salvager gave, against the table and against what the addon
+-- counts for it: the line for chat and the table's tooltip.
+local SALV_ENOUGH = 30
+function St.SalvagerText(r)
+	local y, n = r.salv.yes, r.salv.no
+	local function vs(a)
+		return string.format("%s against %s", Signed(Pct(a.got - a.exp, a.exp)), Signed(Pct(a.counted - a.exp, a.exp)))
+	end
+	local t = string.format("dust and essence from greens at it came %s over the table's average in %d disenchants, against %s counted",
+		Signed(Pct(y.got - y.exp, y.exp)), y.n, Signed(Pct(y.counted - y.exp, y.exp)))
+	if y.n < SALV_ENOUGH then
+		t = t .. string.format(" (too few to tell yet: from %d on)", SALV_ENOUGH)
+	else
+		local kinds = {}
+		for _, k in ipairs({ "armor", "weapon" }) do
+			local a = r.salv[k]
+			if a.n > 0 then
+				kinds[#kinds + 1] = string.format("%s %s in %d%s", (k == "armor") and "armor" or "weapons", vs(a), a.n,
+					(a.n < SALV_ENOUGH) and ", too few to tell" or "")
+			end
+		end
+		if #kinds > 1 then t = t .. " (" .. table.concat(kinds, ", ") .. ")" end
+	end
+	if n.n > 0 then
+		t = t .. string.format("; without it %s in %d", Signed(Pct(n.got - n.exp, n.exp)), n.n)
+	end
+	return t
 end
 
 local GREY = "ff808080"
@@ -244,20 +277,19 @@ function St.Rows(r)
 			luck = Pct(o.at - o.avg, o.avg), luckV = o.at - o.avg, tip = TIP.other,
 		}
 	end
-	local y, w = r.salv.yes, r.salv.no
+	local y = r.salv.yes
 	if y.n > 0 then
-		local gy, gw = Pct(y.got - y.exp, y.exp), Pct(w.got - w.exp, w.exp)
-		local measured = (gy or 0) - (gw or 0)
+		local gy = Pct(y.got - y.exp, y.exp)
 		local row = { label = "Arcane Salvager", labelColor = Kit.SALV_COLOR, n = y.n, luck = gy, luckV = y.got - y.exp }
-		if y.n >= 30 then
-			row.note, row.noteColor = string.format("about %+.0f%% bonus", measured), Kit.SALV_COLOR
+		if y.n >= SALV_ENOUGH then
+			row.note, row.noteColor = string.format("%s counted", Signed(Pct(y.counted - y.exp, y.exp))), Kit.SALV_COLOR
 		else
 			row.note, row.noteColor = "too few to tell", GREY
 		end
-		row.tip = string.format("Green dust and essence from %d disenchants at the Salvager: %s of the average. From %d without it: %s. %s",
-			y.n, Signed(gy), w.n, w.n > 0 and Signed(gw) or "-",
-			(y.n >= 30) and string.format("The difference, about %+.0f%%, is the bonus you measured: the number for the Salvager %% box.", measured)
-				or "From 30 disenchants at the Salvager, the difference is the bonus you measured.")
+		local text = St.SalvagerText(r)
+		row.tip = text:sub(1, 1):upper() .. text:sub(2) .. ". "
+			.. "The addon counts each stack one larger at most at a Salvager, and nothing more for shards: "
+			.. "the closer what came is to what is counted, the fairer the Salvager column."
 		rows[#rows + 1] = row
 	end
 	return rows
