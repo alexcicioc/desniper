@@ -10,7 +10,7 @@
 
 local ADDON, ns = ...
 
-ns.version = "0.10.0"
+ns.version = "0.11.0"
 
 local floor, min, max, abs = math.floor, math.min, math.max, math.abs
 
@@ -82,6 +82,8 @@ local defaults = {
 	minimap = true,        -- the button on the minimap
 	minimapAngle = 215,
 	tooltip = true,        -- what an item disenchants into, and for how much, on its tooltip
+	sellAlert = 10,        -- alert when what you bought and have not disenchanted is worth this % more than when bought, 0 = off
+	sellMin = 5000,        -- and at least this much more, in copper
 	debug = true,          -- keep the log (/des debug)
 	qualities = { [2] = true, [3] = true, [4] = false },
 }
@@ -236,6 +238,27 @@ function ns.MatPrice(id)
 	return p
 end
 
+-- A material as you could sell it now: its lowest ask (or the price you set
+-- by hand), essences converted when the other form fetches more. No median:
+-- a rise shows at once. What the selling alert and the When to sell window
+-- compare with the lowest asks of the day you bought (ns.Sell).
+function ns.SellPrice(id)
+	local function ask(i)
+		local m = ns.sdb.mats[i]
+		return m and (m.manual or m.price)
+	end
+	local p = ask(id)
+	if ns.db.convert then
+		local greater = ns.LESSER_TO_GREATER[id]
+		local pg = greater and ask(greater)
+		if pg then p = max(p or 0, pg / 3) end
+		local lesser = ns.GREATER_TO_LESSER[id]
+		local pl = lesser and ask(lesser)
+		if pl then p = max(p or 0, pl * 3) end
+	end
+	return p
+end
+
 function ns.MatName(id)
 	local name = C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(id)
 	return name or ns.MAT_NAME[id] or ("item:" .. tostring(id))
@@ -273,6 +296,7 @@ local function StoreMatPrice(id, price)
 		m.histAt = time()
 		while #m.hist > 12 do table.remove(m.hist, 1) end
 	end
+	if ns.Sell then ns.Sell.RecordPrice(id, price) end -- prices by the hour
 end
 ns.StoreMatPrice = StoreMatPrice
 
@@ -410,22 +434,23 @@ function ns.BKey(quality, kind, ilvl)
 	return quality .. ":" .. ((q and q[kind]) and kind or "any") .. ":" .. b.lo
 end
 
--- Prices of every material this kind of item can give, as used right now:
--- kept with each purchase and each disenchant, so profit can be worked out
--- against the prices of the day.
-function ns.MatSnapshot(quality, kind, ilvl, extra)
+-- Prices of every material this kind of item can give, as used right now
+-- (or as `priceFn` has them): kept with each purchase and each disenchant,
+-- so profit can be worked out against the prices of the day.
+function ns.MatSnapshot(quality, kind, ilvl, extra, priceFn)
+	priceFn = priceFn or ns.MatPrice
 	local mp = {}
 	local b = ns.Bracket(quality, kind, ilvl)
 	if b then
 		for i = 1, #b.drops do
-			local p = ns.MatPrice(b.drops[i].mat)
+			local p = priceFn(b.drops[i].mat)
 			if p then mp[b.drops[i].mat] = floor(p + 0.5) end
 		end
 	end
 	if extra then
 		for id in pairs(extra) do
 			if mp[id] == nil then
-				local p = ns.MatPrice(id)
+				local p = priceFn(id)
 				if p then mp[id] = floor(p + 0.5) end
 			end
 		end
@@ -1571,15 +1596,21 @@ local function MatsTick()
 	S.matsTickAt = Now()
 	-- a full scan that prices all materials does it itself, at its start
 	if S.scanning and S.kind == "full" and S.phase == "mats" then return end
-	if #S.rows == 0 and not B.row then return end
 	-- Before they are due (with 2 minutes: after 90 s), and only what is
 	-- due, the READY item's materials first: a press never has to wait.
+	-- Then the materials of what you bought and have not disenchanted, for
+	-- the selling alert: any not priced during this visit (once the visit's
+	-- first scan has had its chance to), and every ns.Sell.REFRESH seconds.
 	local lead = MatsLead()
 	local first = B.row and ns.StaleMats(ns.MatsNeeded({ B.row }), lead, true) or {}
-	local rest = ns.StaleMats(ns.MatsNeededCached(), lead, true)
-	if #first == 0 and #rest == 0 then return end
+	local rest = (#S.rows > 0) and ns.StaleMats(ns.MatsNeededCached(), lead, true) or {}
+	local held = {}
+	if ns.Sell and (S.visitMats or Now() - (ns.openedAt or 0) >= 15) then
+		held = ns.StaleMats(ns.Sell.Mats(), ns.Sell.DueAge(), true)
+	end
+	if #first == 0 and #rest == 0 and #held == 0 then return end
 	local ids, seen = {}, {}
-	for _, list in ipairs({ first, rest }) do
+	for _, list in ipairs({ first, rest, held }) do
 		for i = 1, #list do
 			if not seen[list[i]] then
 				seen[list[i]] = true
@@ -2433,6 +2464,7 @@ function B.OnPurchased(auctionID)
 		id = row.id, bk = row.bkey, sc = ns.scope, salv = ns.db.salvager and (ns.db.salvagerPct or 0) or nil,
 		q = row.quality, kind = row.kind, ilvl = row.ilvl,
 		mp = ns.MatSnapshot(row.quality, row.kind, row.ilvl), -- material prices at the time
+		ask = ns.MatSnapshot(row.quality, row.kind, row.ilvl, nil, ns.SellPrice), -- their lowest asks (ns.Sell)
 		prev = ns.LastPaid(row.bkey),          -- the last price paid for this kind before this one
 	}
 	while #log > 3000 do table.remove(log, 1) end
@@ -2829,6 +2861,8 @@ local function PrintHelp()
 	print("  /des timing - how fast the auction house answers, quick checks and full scans")
 	print("  /des keep||unkeep <item> - never offer an item for disenchanting, or offer it again")
 	print("  /des stats - profit statistics from what your disenchants really gave (/des stats chat for a summary)")
+	print("  /des sell - when to sell: what you bought and have not disenchanted, then and now, and prices by hour (/des sell chat)")
+	print("  /des alert 10 50s - alert when those are worth 10% and 50s more than when bought (/des alert off)")
 	print("  /des quality green||blue||epic on||off      /des sort profit||roi")
 	print("  /des key F - bind the buy key while the window is open (/des key none)")
 	print("  /des mats - material prices and how each was taken      /des price <item link or id> 12s||clear")
@@ -2851,6 +2885,7 @@ local function PrintSettings()
 		OnOff(db.auto), db.autoSecs, db.fullSecs, OnOff(db.sound)))
 	print(string.format("  confirmations %s (%s now), disenchant results on item tooltips %s",
 		db.confirm or "auto", ns.Confirming() and "asking" or "not asking", OnOff(db.tooltip)))
+	print("  " .. (ns.Sell and ns.Sell.AlertText() or ""))
 end
 
 local QUALITY_WORD = { green = 2, uncommon = 2, blue = 3, rare = 3, epic = 4, purple = 4 }
@@ -3195,6 +3230,17 @@ function ns.Slash(msg)
 	elseif cmd == "stats" and rest ~= "chat" then
 		if ns.Stats then ns.Stats.Toggle() end
 		return
+	elseif cmd == "sell" or cmd == "selling" then
+		if not ns.Sell then return end
+		if string.lower(rest) == "chat" then
+			ns.Sell.PrintLines()
+		else
+			ns.Sell.Toggle()
+		end
+		return
+	elseif cmd == "alert" or cmd == "alerts" then
+		if ns.Sell then ns.Sell.SlashAlert(rest) end
+		return
 	elseif cmd == "stats" or cmd == "session" then
 		Print(ns.SessionText() .. ".")
 		if cmd == "stats" and ns.Stats then ns.Stats.ChatSummary() end
@@ -3252,18 +3298,21 @@ local function LogSession()
 		if db.qualities[quality] then q[#q + 1] = tostring(quality) end
 	end
 	Debug("settings: depth %d, conservative %s, convert %s, cut %d%%, materials every %d s, auto %s (quick %d s, full %d s), "
-		.. "margin %d%%, min profit %d, cap %d, reserve %d, jump %d%% (%s), bulk %d, confirm %s, qualities %s, long shots %s, Salvager %s",
+		.. "margin %d%%, min profit %d, cap %d, reserve %d, jump %d%% (%s), bulk %d, confirm %s, qualities %s, long shots %s, Salvager %s, "
+		.. "sell alert %s",
 		db.depth or 1, OnOff(db.conservative), OnOff(db.convert), db.cut or 5, db.matSecs or 120,
 		OnOff(db.auto), db.autoSecs or 0, db.fullSecs or 0, db.minMargin or 0, db.minProfit or 0,
 		db.maxItemPrice or 0, db.reserve or 0, db.jumpPct or 0, tostring(db.jumpAction), db.bulk or 0,
 		tostring(db.confirm), table.concat(q, " "), OnOff(db.longshots),
-		db.salvager and ((db.salvagerPct or 0) .. "%") or "off")
+		db.salvager and ((db.salvagerPct or 0) .. "%") or "off",
+		((db.sellAlert or 0) > 0) and string.format("%s%% and %d", tostring(db.sellAlert), db.sellMin or 0) or "off")
 end
 
 function ns.OnEvent(event, a1, a2)
 	if event == "AUCTION_HOUSE_SHOW" then
 		ns.ahOpen = true
 		ns.openedAt = Now()
+		ns.visitAt = time() -- prices taken since are this visit's (the selling alert waits for them)
 		ns.MatPass.left = 0
 		S.visitMats = nil -- the first scan prices every material first
 		B.Reset()
@@ -3339,6 +3388,7 @@ function ns.Tick()
 	end
 	if ns.ahOpen then
 		ns.MatsTick()
+		if ns.Sell then ns.Sell.Tick() end
 		-- keeps "materials priced N ago" current, and the pause countdown
 		if ns.userAt and not ns.Paused() then
 			ns.userAt = nil

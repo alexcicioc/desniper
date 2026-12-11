@@ -2753,5 +2753,286 @@ scenario("item tooltips on a client without tooltip data", function()
 	check(TooltipDataProcessor.AddTooltipPostCall ~= nil, "the mock puts tooltip data back")
 end)
 
+----------------------------------------------------------------------
+-- When to sell
+----------------------------------------------------------------------
+
+-- The first chat line containing `text` (plain), or nil.
+local function said(text)
+	for _, line in ipairs(Mock.printed) do
+		if line:find(text, 1, true) then return line end
+	end
+	return nil
+end
+
+-- The three purchases of boughtSome, in your bags.
+local function heldThree()
+	local ns = boughtSome()
+	Mock.give(1001)
+	Mock.give(1001)
+	Mock.give(1006)
+	ns.Sell.heldDirty = true
+	return ns
+end
+
+scenario("an alert when what you bought and have not disenchanted is worth more", function()
+	local ns = heldThree()
+	local e = ns.db.log[1]
+	eq(e.ask and e.ask[SOUL], 400, "a purchase keeps the lowest asks of the moment")
+	eq(e.ask and e.ask[G_ASTRAL], 1500, "the essence too")
+	eq(#ns.Sell.Held(), 3, "three bought, not disenchanted, in your bags")
+	-- Soul Dust goes up by half: about 6s more, under the default 50s minimum
+	Mock.AH.commodities[SOUL] = { { 600, 50 } }
+	open(ns)
+	scan(ns)
+	Mock.advance(3)
+	local c = ns.Sell.Compare()
+	eq(c.thenV, 3135, "worth when bought, after the cut")
+	eq(c.nowV, 3776, "worth at today's lowest asks")
+	eq(string.format("%.1f", c.pct), "20.4", "up 20.4%")
+	eq(#Mock.warnings, 0, "6s more is under the 50s minimum: no alert")
+	ns.Slash("alert 10 5s")
+	eq(ns.db.sellAlert, 10, "/des alert sets the percentage")
+	eq(ns.db.sellMin, 500, "and the amount")
+	local sounds = Mock.sounds
+	Mock.advance(3)
+	eq(#Mock.warnings, 1, "an alert in the middle of the screen")
+	check((Mock.warnings[1] or ""):find("materials up 20% since you bought them - 3 items", 1, true), "it says by how much: " .. tostring(Mock.warnings[1]))
+	local line = said("Materials are up since you bought them")
+	check(line ~= nil, "and in chat")
+	check(line and line:find("Soul Dust +50%", 1, true), "naming what rose: " .. tostring(line))
+	check(line and line:find("3 items in your bags", 1, true), "and how many items")
+	check(Mock.sounds > sounds, "with a sound")
+	check(logHas(ns, "sell alert: 3 items, worth 3776 now against 3135 when bought (+20.4%): Soul Dust +50%"), "in the log")
+	-- not again for the same rise
+	Mock.advance(10)
+	eq(#Mock.warnings, 1, "once, not every few seconds")
+	-- another 10% up: again
+	Mock.AH.commodities[SOUL] = { { 800, 50 } }
+	check(ns.StartScan(true), "a scan that prices every material")
+	Mock.advance(40)
+	eq(#Mock.warnings, 2, "a second alert once it rose by another 10%")
+	-- the window
+	ns.Slash("sell")
+	check(DESniperSellFrame and DESniperSellFrame:IsShown(), "/des sell opens the window")
+	local soul
+	for _, w in ipairs(Mock.widgets()) do
+		if w.cells and w.cells.was and w:IsShown() and w.cells.name:GetText() == "Soul Dust" then soul = w end
+	end
+	check(soul ~= nil, "a line per material")
+	eq(soul and soul.cells.pct:GetText():match("%+%d+%%"), "+100%", "Soul Dust doubled since bought")
+	check(soul and soul.cells.units:GetText() == "3.4", "3.4 Soul Dust expected from the three")
+	ns.Slash("sell")
+	check(not DESniperSellFrame:IsShown(), "and closes it")
+	Mock.printed = {}
+	ns.Slash("sell chat")
+	check(said("In your bags, bought and not disenchanted yet: 3 items") ~= nil, "/des sell chat says it in sentences")
+	check(said("Soul Dust: ") ~= nil, "material by material")
+	check(said("Selling alert: at the auction house, when what you bought and have not disenchanted is worth 10% and 5s more") ~= nil, "with the alert setting")
+	-- the minimap button's tooltip
+	DESniperMinimapButton._scripts.OnEnter(DESniperMinimapButton)
+	local tip = false
+	for _, l in ipairs(GameTooltip._lines or {}) do
+		if tostring(l.left):find("Bought and not disenchanted: 3 items", 1, true) then tip = true end
+	end
+	check(tip, "the minimap button's tooltip mentions them")
+	-- the disenchant window and the statistics open it too
+	ns.Slash("de")
+	ns.D.frame.sell:Click()
+	check(DESniperSellFrame:IsShown(), "When to sell, from the disenchant window")
+	ns.Sell.Hide()
+	ns.Stats.Show()
+	DESniperStatsFrame.sellButton:Click()
+	check(DESniperSellFrame:IsShown(), "and from the statistics")
+end)
+
+scenario("the selling alert waits for this visit's prices, and keeps them fresh", function()
+	local ns = heldThree()
+	ns.Slash("alert 10 5s")
+	Mock.AH.commodities[G_ASTRAL] = { { 2250, 20 } } -- up by half
+	Mock.AH.noAnswer[L_GLIM] = true
+	open(ns)
+	scan(ns)
+	Mock.advance(3)
+	check(not ns.Sell.Fresh(ns.Sell.Mats()), "the shard has no price from this visit")
+	eq(#Mock.warnings, 0, "no alert on an old price")
+	Mock.AH.noAnswer[L_GLIM] = nil
+	local from = #Mock.AH.log + 1
+	Mock.advance(40)
+	check(asked(L_GLIM, from) >= 1, "asked again after the pause")
+	eq(#Mock.warnings, 1, "then the alert")
+	check(said("Greater Astral Essence +50%") ~= nil, "naming the essence")
+	-- ten minutes on, the held items' materials are looked up again
+	from = #Mock.AH.log + 1
+	Mock.jump(ns.Sell.REFRESH)
+	Mock.advance(10)
+	check(asked(SOUL, from) >= 1 and asked(G_ASTRAL, from) >= 1 and asked(L_GLIM, from) >= 1,
+		"every ten minutes at the auction house")
+	check(ns.Sell.Fresh(ns.Sell.Mats()), "fresh again")
+	-- without a scan, a visit prices them by itself
+	Mock.fire("AUCTION_HOUSE_CLOSED")
+	Mock.advance(1)
+	open(ns)
+	from = #Mock.AH.log + 1
+	Mock.advance(5)
+	eq(asked(SOUL, from), 0, "not at once: the first scan may do it")
+	Mock.advance(15)
+	check(asked(SOUL, from) == 1 and asked(L_GLIM, from) == 1, "15 s on, nothing scanned: looked up")
+	eq(asked(STRANGE, from), 0, "only what the held items give")
+end)
+
+scenario("no selling alert for what is not in your bags, kept, disenchanted, cheaper, or with it off", function()
+	local ns = boughtSome()
+	ns.Slash("alert 10 2s") -- two items are about 4s up
+	Mock.AH.commodities[SOUL] = { { 600, 50 } }
+	eq(#ns.Sell.Held(), 0, "nothing held while the items are in the mailbox")
+	open(ns)
+	scan(ns)
+	Mock.advance(3)
+	eq(#Mock.warnings, 0, "no alert for items not in your bags")
+	Mock.give(1001)
+	Mock.give(1006)
+	ns.Sell.heldDirty = true
+	ns.Slash("alert off")
+	eq(ns.db.sellAlert, 0, "/des alert off")
+	Mock.advance(3)
+	eq(#Mock.warnings, 0, "off is off")
+	ns.Slash("alert on")
+	eq(ns.db.sellAlert, 10, "/des alert on: back to 10%")
+	eq(ns.db.sellMin, 200, "the amount kept")
+	ns.db.keep[1001], ns.db.keep[1006] = true, true
+	ns.Sell.heldDirty = true
+	Mock.advance(3)
+	eq(#Mock.warnings, 0, "items you keep are not for disenchanting")
+	ns.db.keep = {}
+	ns.Sell.heldDirty = true
+	local held = ns.Sell.Held()
+	eq(#held, 2, "a cloak and the bracers")
+	eq(held[1].price, 400, "the cloak is the oldest purchase of it")
+	Mock.advance(3)
+	eq(#Mock.warnings, 1, "now the alert comes")
+	-- cheaper than when bought: nothing to say
+	ns.Sell.last = nil
+	Mock.AH.commodities[SOUL] = { { 300, 50 } }
+	ns.StartScan(true)
+	Mock.advance(40)
+	check(ns.Sell.Compare().pct < 0, "worth less now")
+	eq(#Mock.warnings, 1, "no alert when they are worth less")
+	-- disenchanted: no longer held
+	for _, e in ipairs(ns.db.log) do e.de = time() end
+	ns.Sell.heldDirty = true
+	eq(#ns.Sell.Held(), 0, "disenchanted ones are not held")
+	ns.Slash("alert 10 nonsense")
+	eq(ns.db.sellMin, 200, "a bad amount changes nothing")
+	ns.Slash("alert many")
+	eq(ns.db.sellAlert, 10, "nor a bad percentage")
+	ns.Slash("alert 15%")
+	eq(ns.db.sellAlert, 15, "15% is fine")
+	check(logHas(ns, "Salvager off, sell alert 10% and 5000"), "the visit's settings line has it")
+end)
+
+scenario("material prices are kept by the hour", function()
+	world()
+	local ns = Mock.load(ADDON_DIR)
+	Mock.jump(3600 - time() % 3600 + 60) -- a minute into an hour
+	local slot = math.floor(time() / 3600)
+	ns.StoreMatPrice(SOUL, 400)
+	ns.StoreMatPrice(SOUL, 500)
+	eq(ns.sdb.hours[SOUL][slot], 450, "an hour keeps its average")
+	Mock.jump(3600)
+	ns.StoreMatPrice(SOUL, 300)
+	eq(ns.sdb.hours[SOUL][slot + 1], 300, "the next hour its own")
+	eq(ns.sdb.hours[SOUL][slot], 450, "the hour before stays")
+	-- a reload in the middle of the hour: the average so far counts once
+	ns = Mock.load(ADDON_DIR)
+	ns.StoreMatPrice(SOUL, 400)
+	eq(ns.sdb.hours[SOUL][slot + 1], 350, "after a reload")
+	-- four weeks on, the old hours go
+	Mock.jump(29 * 86400)
+	ns.StoreMatPrice(SOUL, 500)
+	eq(ns.sdb.hours[SOUL][slot], nil, "older than 28 days: gone")
+	eq(ns.sdb.hours[SOUL][math.floor(time() / 3600)], 500, "the new one kept")
+	-- the auction house's answers go in
+	world()
+	ns = start()
+	scan(ns)
+	eq(ns.sdb.hours[STRANGE] and ns.sdb.hours[STRANGE][math.floor(time() / 3600)], 300, "each material answer goes in its hour")
+end)
+
+scenario("which hours of the day materials sell for most", function()
+	world()
+	local ns = Mock.load(ADDON_DIR)
+	-- five whole days of prices from 17:00 to 22:00 your time: 21:00 a
+	-- tenth over the rest, 17:00 a twentieth under
+	local last = math.floor(time() / 3600) - 1
+	local byDay, order = {}, {}
+	for slot = last - 24 * 8, last do
+		local hr = tonumber(date("%H", slot * 3600))
+		if hr >= 17 and hr <= 22 then
+			local day = date("%Y-%m-%d", slot * 3600)
+			if not byDay[day] then
+				byDay[day] = {}
+				order[#order + 1] = day
+			end
+			byDay[day][hr] = slot
+		end
+	end
+	local h, used, extra = {}, 0, 0
+	ns.sdb.hours = { [SOUL] = h }
+	for _, day in ipairs(order) do
+		local d = byDay[day]
+		local whole = true
+		for hr = 17, 22 do
+			if not d[hr] then whole = false end
+		end
+		if whole and used < 5 then
+			used = used + 1
+			for hr = 17, 22 do h[d[hr]] = (hr == 21) and 1100 or (hr == 17) and 950 or 1000 end
+			if extra < 2 then
+				extra = extra + 1
+				h[d[17] - 5] = 1500 -- noon, on two days only
+			end
+		end
+	end
+	eq(used, 5, "five whole days")
+	local hours, days = ns.Sell.Hours({ SOUL })
+	eq(days, 5, "from five days")
+	eq(string.format("%.1f", hours[21].pct), "10.0", "21:00 a tenth over the usual price")
+	eq(hours[21].days, 5, "on five days")
+	eq(string.format("%.1f", hours[17].pct), "-5.0", "17:00 a twentieth under")
+	eq(string.format("%.1f", hours[19].pct), "0.0", "19:00 as usual")
+	eq(hours[12].days, 2, "noon on two days")
+	local ranked = ns.Sell.Ranked(hours)
+	eq(ranked[1].hour, 21, "the best hour: two days of noon do not count yet")
+	eq(ranked[#ranked].hour, 17, "the weakest")
+	local text = ns.Sell.HoursText()
+	check(text:find("21:00 +10%", 1, true) and text:find("Weakest: 17:00 -5.0%", 1, true), "in a sentence: " .. text)
+	check(text:find("from 5 days", 1, true), "saying what it rests on")
+	-- at 21:00 the alert can say so
+	while tonumber(date("%H", time())) ~= 21 do Mock.jump(3600) end
+	local note = ns.Sell.HourNote()
+	check(note and note:find("21:00 is one of the best hours for materials: usually 10% more than the day's usual price (from 5 days)", 1, true), "this hour: " .. tostring(note))
+	-- the window: one row for them all, one per material
+	ns.Sell.Show()
+	local all, cells
+	for _, w in ipairs(Mock.widgets()) do
+		if w.hrow and w:IsShown() and w.hrow.combined then all = w end
+	end
+	check(all ~= nil, "a row for all materials")
+	eq(all and all.cells.name:GetText():match("All materials"), "All materials", "all, while none are yours yet")
+	eq(all and all.cells[21]:GetText(), "+10", "21:00: +10")
+	eq(all and all.cells[17]:GetText(), "-5", "17:00: -5")
+	eq(all and all.cells[12]:GetText(), "+50", "noon shown")
+	eq(all and all.cells[3]:GetText(), "", "no prices at 3:00")
+	all._scripts.OnEnter(all)
+	-- nothing yet
+	world()
+	ns = Mock.load(ADDON_DIR)
+	check(ns.Sell.HoursText():find("none yet", 1, true), "with no prices by the hour: says how it fills in")
+	ns.sdb.hours = { [SOUL] = { [last] = 400, [last - 1] = 410 } }
+	check(ns.Sell.HoursText():find("from 1 day so far", 1, true) or ns.Sell.HoursText():find("from 2 days so far", 1, true), "a day of prices: not enough yet")
+	ns.Sell.Show()
+end)
+
 io.write(string.format("%d checks passed, %d failed\n", passed, failed))
 TEST_FAILED = failed

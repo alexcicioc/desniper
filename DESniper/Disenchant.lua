@@ -9,6 +9,7 @@ ns.D = D
 
 local floor, max, min = math.floor, math.max, math.min
 local BAGS = { 0, 1, 2, 3, 4, 5 }
+D.BAGS = BAGS
 local DES_CAP = 5000
 local LOOT_WAIT = 6 -- seconds a finished disenchant waits for its loot
 
@@ -335,6 +336,7 @@ function D.Finish(c, out)
 			rec.paid and (", bought for " .. rec.paid) or "")
 	end
 	D.lastRec = rec
+	if ns.Sell then ns.Sell.heldDirty = true end
 	if ns.Stats and ns.Stats.Invalidate then ns.Stats.Invalidate() end
 	D.Refresh()
 	return rec
@@ -486,6 +488,12 @@ local function Build()
 	end, "Tick it while you disenchant at a Salvager, so the statistics can tell those disenchants apart and measure what it really adds. It is ticked for you while you have a buff with Salvager in its name.")
 	f.salvNote = Kit.Text(f, "GameFontDisableSmall")
 	f.salvNote:SetPoint("LEFT", f.salv.label, "RIGHT", 6, 0)
+	f.sell = Kit.Button(f, "When to sell", 100, WIDTH - 110, -64)
+	f.sell:SetScript("OnClick", function() if ns.Sell then ns.Sell.Show() end end)
+	f.sell:SetScript("OnEnter", function(self)
+		Kit.Tooltip(self, "When to sell", "What you bought and have not disenchanted, its materials' prices then and now, and which hours of the day they sell for most.")
+	end)
+	f.sell:SetScript("OnLeave", Kit.HideTooltip)
 
 	Kit.Rule(f, LIST_TOP - 4)
 	local _, lines = Kit.Table(f, LIST_COLS, LIST_TOP, LIST_ROWS, ROW_H, WIDTH - 12)
@@ -751,6 +759,7 @@ function D.OnEvent(event, ...)
 		D.OnChatLoot(...)
 	elseif event == "BAG_UPDATE_DELAYED" then
 		D.dirty = true
+		if ns.Sell then ns.Sell.heldDirty = true end
 	elseif event == "GET_ITEM_INFO_RECEIVED" then
 		if D.loading then D.dirty = true end
 	elseif event == "PLAYER_REGEN_ENABLED" then

@@ -1,4 +1,4 @@
-DE Sniper 0.10.0 - for WoW Forever (client 1.60.1)
+DE Sniper 0.11.0 - for WoW Forever (client 1.60.1)
 
 Finds auction house gear that is worth more disenchanted than it costs, and
 buys it one key press at a time, inside the margin you set.
@@ -14,6 +14,8 @@ MINIMAP BUTTON
     Shift-click    the disenchant window (middle-click too)
     Right-click    the profit statistics
   Drag it around the minimap to move it. /des minimap hides or shows it.
+  Its tooltip also says how many items you bought are waiting to be
+  disenchanted, and how their materials have moved since.
   The windows come to the front when opened or clicked, so they can overlap.
 
 THE WINDOW
@@ -124,6 +126,8 @@ DISENCHANT WINDOW (replaces Disenchantry)
   * Items above your Enchanting skill go to the bottom and are skipped.
   * "At an Arcane Salvager": tick it while you disenchant at one. It ticks
     itself while you have a buff with "Salvager" in its name.
+  * When to sell (top right): what you bought, its materials then and now,
+    and the hours they sell for most (see WHEN TO SELL).
   Items you buy arrive in your mailbox first; take them out to see them here.
 
   Every disenchant is recorded with what it gave - from this window, the
@@ -178,6 +182,39 @@ STATISTICS
   you may need to sell are not counted, and prices are as old as your last
   visit to the auction house (the bottom line says how old).
   /des stats chat prints the summary in chat.
+
+WHEN TO SELL
+  Open it with the When to sell button (in the disenchant and statistics
+  windows) or /des sell. It has two parts.
+  * Bought and not disenchanted yet: the items you bought with DE Sniper
+    that are in your bags, by material - how many each gives on average,
+    its lowest ask on the day you bought them, today's, the change, and
+    what it all fetches now. Under it, the total then and now, after the
+    5% cut. Purchases from before 0.11.0 compare with the price they were
+    valued at, which can be a little under that day's lowest ask.
+  * Prices by hour of day: for each hour, how the lowest asks compared
+    with the median of that day's hours, on average over the days you were
+    at the auction house then (the last 28 days, your time; a day runs from
+    06:00 to 06:00). Green sells for more, red for less. The top row is
+    your materials together, each counted by what your items in hand and
+    your last 30 days of disenchants give; a row per material under it
+    (scroll with the wheel). Grey: fewer than 3 days at that hour so far.
+    The line under it names the best and weakest hours.
+  Prices by the hour are only taken while you are at the auction house,
+  from this version on, so the table fills in as you play at different
+  times. Hours you never play stay empty.
+
+  The alert: at the auction house, once the materials of the items you
+  hold have prices from this visit, DE Sniper tells you when those items
+  are worth 10% and 50s more than when you bought them: in the middle of
+  the screen, and in chat with the materials that rose and, once it knows,
+  how this hour usually goes. A sound too (/des sound off silences it). At
+  most once an hour, unless they rise another 10%. While the window is
+  open at the auction house, those materials are looked up again every 10
+  minutes, so it can tell.
+  /des alert 15 1g     alert at 15% and 1g more
+  /des alert off|on    turn it off or on; /des alert alone: where it stands
+  /des sell chat       the same in chat
 
 TIMING
   The bottom line of the window shows how fast this auction house answers:
@@ -317,6 +354,8 @@ OTHER COMMANDS
   /des near off        hide the greyed "below margin" rows
   /des quality green|blue|epic on|off
   /des stats           the statistics window (/des stats chat: in chat)
+  /des sell            when to sell (/des sell chat: in chat)
+  /des alert 10 50s    the selling alert (/des alert off)
   /des de              the disenchant window; /des dekey N sets its key
   /des minimap         show or hide the minimap button
   /des tooltip on|off  what items disenchant into, on their tooltips

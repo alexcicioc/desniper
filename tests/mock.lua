@@ -164,7 +164,9 @@ LOOT_ITEM_SELF = "You receive loot: %s."
 LOOT_ITEM_SELF_MULTIPLE = "You receive loot: %sx%d."
 Mock.sounds = 0
 function PlaySound(id) Mock.sounds = Mock.sounds + 1 end
-SOUNDKIT = { READY_CHECK = 8960 }
+SOUNDKIT = { READY_CHECK = 8960, RAID_WARNING = 8959 }
+Mock.warnings = {} -- what went to the middle of the screen
+RaidWarningUtil = { AddMessage = function(text) Mock.warnings[#Mock.warnings + 1] = text end }
 function IsShiftKeyDown() return false end
 function GetRealmName() return "TestRealm" end
 function GetBuildInfo() return "1.60.1", "71346", "Nov 20 2026", 16001 end
@@ -179,6 +181,12 @@ end
 Mock.fire = fire
 
 function Mock.widgets() return frames end
+
+-- Moves the clock on without running anything in between (hours or days,
+-- for prices by the hour); timers that fall due run on the next advance.
+function Mock.jump(seconds)
+	clock = clock + seconds
+end
 
 function Mock.advance(seconds)
 	local steps = math.floor(seconds / 0.05 + 0.5)
@@ -516,10 +524,12 @@ function Mock.reset()
 	targeting = nil
 	bindingOwner = {}
 	_G.DESniperDEFrame, _G.DESniperDisenchantButton, _G.DESniperStatsFrame = nil, nil, nil
+	_G.DESniperSellFrame = nil
 	timers = {}
 	Mock.printed = {}
 	Mock.bindings = {}
 	Mock.sounds = 0
+	Mock.warnings = {}
 	for k in pairs(Items) do Items[k] = nil end
 	-- keep UIParent / GameTooltip, forget the addon's own frames
 	frames = { UIParent, GameTooltip, Minimap, ItemRefTooltip, ShoppingTooltip1 }

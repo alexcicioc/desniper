@@ -70,7 +70,8 @@ function L.Build()
 			"Left-click: the sniper window at the auction house, the disenchant window anywhere else.",
 			"Shift-click: the disenchant window.",
 			"Right-click: profit statistics.",
-			"Drag it around the minimap. /des minimap hides it.")
+			"Drag it around the minimap. /des minimap hides it.",
+			ns.Sell and ns.Sell.ShortText() or nil)
 	end)
 	b:SetScript("OnLeave", Kit.HideTooltip)
 	L.button = b

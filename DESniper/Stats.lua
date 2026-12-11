@@ -347,6 +347,8 @@ local function Build()
 	end
 	f.deButton = Kit.Button(f, "Disenchant", 90, WIDTH - 100, -30)
 	f.deButton:SetScript("OnClick", function() if ns.D then ns.D.Show() end end)
+	f.sellButton = Kit.Button(f, "When to sell", 100, WIDTH - 204, -30)
+	f.sellButton:SetScript("OnClick", function() if ns.Sell then ns.Sell.Show() end end)
 
 	local _
 	_, sumLines = Kit.Table(f, SUM_COLS, SUM_TOP, SUM_ROWS, 14, WIDTH - 12)
