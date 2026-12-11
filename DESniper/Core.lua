@@ -10,7 +10,7 @@
 
 local ADDON, ns = ...
 
-ns.version = "0.11.0"
+ns.version = "0.11.1"
 
 local floor, min, max, abs = math.floor, math.min, math.max, math.abs
 
@@ -629,6 +629,32 @@ ns.Q = Q
 
 local function Now() return GetTime() end
 
+-- How long to wait for an answer. Real answers come in 0.07-0.85 s (median
+-- 0.13 s over 644 in one session); one not there after a couple of seconds
+-- did not come at all, and waiting longer only held up the buyer. An answer
+-- that does come late is still taken (Q.late).
+local MAT_WAIT, SEARCH_WAIT, BID_WAIT = 2, 3, 3
+
+-- What the client did after one of our messages went out: its throttle
+-- events (queued, sent, answered, dropped, ready) and answers that were not
+-- the one awaited, each with the seconds since. Logged with an answer that
+-- never came, so the log can tell why.
+local TRACE_MAX = 12
+local function TraceStart(owner)
+	owner.trace, owner.t0 = {}, Now()
+end
+local function TraceAdd(owner, what)
+	local tr = owner and owner.trace
+	if not tr or #tr >= TRACE_MAX then return end
+	tr[#tr + 1] = string.format("%s %.2f", what, Now() - (owner.t0 or Now()))
+end
+local function TraceText(owner)
+	local tr = owner and owner.trace
+	if not tr or #tr == 0 then return "no event" end
+	return table.concat(tr, ", ")
+end
+ns.TraceText = TraceText
+
 -- How fast the auction house answers here: a running average per kind of
 -- query, timeouts, and how long the last full scan and quick check took.
 ns.timing = { kinds = {}, timeouts = 0, answered = 0 }
@@ -684,8 +710,9 @@ function Q.Pump()
 		if Now() - r.sentAt <= (r.timeout or 8) then return end
 		Q.active = nil
 		ns.timing.timeouts = ns.timing.timeouts + 1
-		Debug("timeout: %s %s, no answer in %.1f s (try %d of %d)", tostring(r.kind), tostring(r.label or ""),
-			Now() - r.sentAt, r.tries or 0, r.maxTries or 1)
+		Debug("timeout: %s %s, no answer in %.1f s (try %d of %d); the client: %s", tostring(r.kind), tostring(r.label or ""),
+			Now() - r.sentAt, r.tries or 0, r.maxTries or 1, TraceText(r))
+		Q.NoteLate(r)
 		if (r.tries or 0) < (r.maxTries or 1) then
 			Q.Push(r, true)
 		elseif r.onFail then
@@ -725,6 +752,7 @@ function Q.Pump()
 	r = table.remove(Q.list, index)
 	r.tries = (r.tries or 0) + 1
 	r.sentAt = Now()
+	TraceStart(r)
 	Q.active = r
 	-- answers are logged with what they brought; only retries are worth a line here
 	if r.tries > 1 then Debug("again: %s %s (try %d)", tostring(r.kind), tostring(r.label or ""), r.tries) end
@@ -738,10 +766,52 @@ function Q.Pump()
 	end
 end
 
+-- Material lookups and item checks given up on, for a while: an answer that
+-- comes late is still an answer (a material's price is taken from it), and
+-- the log says so. Browse pages and quick checks carry nothing to tell their
+-- answers apart, so they are not kept.
+Q.late = {}
+local LATE_KEEP = 30
+
+function Q.NoteLate(r)
+	if r.kind ~= "mat" and r.kind ~= "search" then return end
+	local first = r.sentAt
+	for i = #Q.late, 1, -1 do
+		local l = Q.late[i]
+		if l.r == r then first = min(first, l.sentAt) end -- an earlier try of the same
+		if l.r == r or Now() - l.at > LATE_KEEP then table.remove(Q.late, i) end
+	end
+	Q.late[#Q.late + 1] = { r = r, at = Now(), sentAt = first, wait = r.timeout or 8 }
+	while #Q.late > 8 do table.remove(Q.late, 1) end
+end
+
+-- An answer taken settles the request and any earlier one it would also
+-- have answered: a later results event for that item is not theirs.
+local function ForgetLate(r, event, ...)
+	for i = #Q.late, 1, -1 do
+		local l = Q.late[i]
+		if l.r == r or l.r.match(event, ...) then table.remove(Q.late, i) end
+	end
+end
+
+-- An answer event in words, for the trace of what else came meanwhile.
+local function AnswerWord(event, a1)
+	if event == "COMMODITY_SEARCH_RESULTS_UPDATED" then return "answer for item " .. tostring(a1) end
+	if event == "ITEM_SEARCH_RESULTS_UPDATED" then
+		return "answer for item " .. tostring(type(a1) == "table" and a1.itemID or a1)
+	end
+	if event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" or event == "AUCTION_HOUSE_BROWSE_RESULTS_ADDED" then
+		return "browse answer"
+	end
+	if event == "AUCTION_HOUSE_BROWSE_FAILURE" then return "browse failure" end
+	return nil
+end
+
 function Q.OnEvent(event, ...)
 	local r = Q.active
 	if r and r.match(event, ...) then
 		Q.active = nil
+		ForgetLate(r, event, ...)
 		local secs = Now() - (r.sentAt or Now())
 		NoteAnswer(r.kind, secs)
 		Q.lastSecs = secs
@@ -749,6 +819,21 @@ function Q.OnEvent(event, ...)
 		Q.Pump()
 		return true
 	end
+	for i = #Q.late, 1, -1 do
+		local l = Q.late[i]
+		if Now() - l.at > LATE_KEEP then
+			table.remove(Q.late, i)
+		elseif l.r.match(event, ...) then
+			table.remove(Q.late, i)
+			Q.lastSecs = Now() - l.sentAt
+			Debug("late answer: %s %s, %.1f s after it was first asked (given up after %.1f s)",
+				tostring(l.r.kind), tostring(l.r.label or ""), Q.lastSecs, l.wait)
+			if l.r.onLate then l.r.onLate(event, ...) end
+			return true
+		end
+	end
+	local word = AnswerWord(event, ...)
+	if word and ns.ClientNote then ns.ClientNote(word) end
 	return false
 end
 
@@ -834,7 +919,7 @@ end
 
 local MEMORY_SECONDS = 3600
 
-local B = { state = "IDLE" }
+local B = { state = "IDLE", bids = {} }
 ns.B = B
 
 function ns.Refresh()
@@ -1369,11 +1454,11 @@ local function OnMatFail(id, err)
 end
 
 local function MatRequest(id, scanId)
-	-- A material that had a price before is surely listed: wait longer and
-	-- try twice. One never seen gets a single short try.
+	-- A material that had a price before is surely listed: a second try
+	-- straight away. One never seen gets a single try.
 	local known = ns.sdb.mats[id] and ns.sdb.mats[id].price
 	return {
-		kind = "mat", label = id, timeout = known and 6 or 3, maxTries = known and 2 or 1,
+		kind = "mat", label = id, timeout = MAT_WAIT, maxTries = known and 2 or 1,
 		send = function()
 			C_AuctionHouse.SendSearchQuery(C_AuctionHouse.MakeItemKey(id), {}, false)
 		end,
@@ -1391,6 +1476,7 @@ local function MatRequest(id, scanId)
 			OnMatFail(id, err)
 			StepDone(scanId)
 		end,
+		onLate = function(event, a1) OnMatAnswer(id, event, a1) end,
 	}
 end
 
@@ -1549,11 +1635,11 @@ local function MatPassStep(pass)
 end
 
 MatRefreshRequest = function(id, pass)
-	-- One try: a miss is asked again after MISS_PAUSE (MatsTick), and a
-	-- known material gets longer, as a late answer is lost.
+	-- A known material gets a second try straight away; after that, a miss
+	-- is asked again after MISS_PAUSE (MatsTick). A late answer still counts.
 	local known = ns.sdb.mats[id] and ns.sdb.mats[id].price
 	return {
-		kind = "mat", urgent = true, label = id, timeout = known and 6 or 3, maxTries = 1,
+		kind = "mat", urgent = true, label = id, timeout = MAT_WAIT, maxTries = known and 2 or 1,
 		send = function()
 			C_AuctionHouse.SendSearchQuery(C_AuctionHouse.MakeItemKey(id), {}, false)
 		end,
@@ -1569,6 +1655,10 @@ MatRefreshRequest = function(id, pass)
 		onFail = function(err)
 			OnMatFail(id, err)
 			MatPassStep(pass)
+		end,
+		onLate = function(event, a1)
+			OnMatAnswer(id, event, a1)
+			ns.Refresh()
 		end,
 	}
 end
@@ -2098,6 +2188,7 @@ function B.Reset()
 	B.state = "IDLE"
 	B.row, B.listing, B.picked, B.armedAt = nil, nil, nil, nil
 	B.hops = 0
+	B.bid = nil -- one still unanswered stays in B.bids, for a late answer
 end
 
 -- Scan work waits while this is true: during a purchase or a live check.
@@ -2171,7 +2262,7 @@ end
 
 local function SearchRequest(row)
 	return {
-		kind = "search", label = row.ks, timeout = 8, maxTries = 2,
+		kind = "search", label = row.ks, timeout = SEARCH_WAIT, maxTries = 2,
 		send = function() C_AuctionHouse.SendSearchQuery(row.key, ItemSorts(), false) end,
 		match = function(event, key)
 			return event == "ITEM_SEARCH_RESULTS_UPDATED" and SameKey(key, row.key)
@@ -2351,7 +2442,7 @@ function B.Verify(row)
 		if Q.list[i].kind == "search" then return end -- a live check is already queued
 	end
 	Q.Push({
-		kind = "search", label = "verify " .. row.ks, timeout = 8, maxTries = 1,
+		kind = "search", label = "verify " .. row.ks, timeout = SEARCH_WAIT, maxTries = 2,
 		send = function() C_AuctionHouse.SendSearchQuery(row.key, ItemSorts(), false) end,
 		match = function(event, key)
 			return event == "ITEM_SEARCH_RESULTS_UPDATED" and SameKey(key, row.key)
@@ -2412,11 +2503,19 @@ function B.Press()
 		end
 		B.state = "BUYING"
 		B.sentAt = Now()
+		-- kept for its answer, even one that comes after we stop waiting
+		for id, b in pairs(B.bids) do
+			if Now() - b.at > 120 then B.bids[id] = nil end
+		end
+		local bid = { id = L.id, row = row, L = L, at = Now() }
+		TraceStart(bid)
+		B.bid, B.bids[L.id] = bid, bid
 		Debug("buy: %s auction %s for %d (value %.0f, most %.0f)", ns.RowName(row), tostring(L.id), L.price,
 			row.value or 0, row.maxPrice or 0)
 		local ok, err = pcall(C_AuctionHouse.PlaceBid, L.id, L.price)
 		if not ok then
 			B.state = "ARMED"
+			B.bid, B.bids[L.id] = nil, nil
 			Print("The purchase call failed: " .. tostring(err))
 		end
 		ns.Refresh()
@@ -2448,12 +2547,10 @@ function B.Press()
 	end
 end
 
-function B.OnPurchased(auctionID)
-	if B.state ~= "BUYING" then return end
-	local row, L = B.row, B.listing
-	if not row or not L then return end
-	Debug("bought: %s for %d (auction %s)", ns.RowName(row), L.price, tostring(auctionID))
-
+-- What a purchase leaves behind: the session totals, the purchase log (for
+-- the statistics, the disenchant window and when to sell), and the price
+-- paid for this kind of item.
+local function RecordPurchase(row, L)
 	S.session.count = S.session.count + 1
 	S.session.spent = S.session.spent + L.price
 	S.session.value = S.session.value + (row.value or 0)
@@ -2469,16 +2566,54 @@ function B.OnPurchased(auctionID)
 	}
 	while #log > 3000 do table.remove(log, 1) end
 	if row.bkey then S.paid[row.bkey] = { price = L.price, t = time() } end
-
 	row.bought = row.bought + 1
 	row.boughtAt = Now()
 	row.refPrice = L.price
-	row.fail = 0
-	B.lastTouch = Now()
-	B.gapUntil = Now() + GAP -- the moment for scan work: well before your next press
 	ns.HotTouch(row, 2) -- bought counts for more than seen
 	local mem = Memory(row.ks, true)
 	mem.ref, mem.t = L.price, Now()
+end
+
+local function DropListing(row, auctionID)
+	local list = row and row.listings
+	if not list then return end
+	for i = #list, 1, -1 do
+		if list[i].id == auctionID then table.remove(list, i) end
+	end
+end
+
+function B.OnPurchased(auctionID)
+	local bid = auctionID and B.bids[auctionID]
+	local row, L = B.row, B.listing
+	if B.state ~= "BUYING" or not row or not L or (auctionID and L.id ~= auctionID) then
+		-- The answer to a purchase we had stopped waiting for (or that an
+		-- error meant for an earlier one was taken for): still a purchase,
+		-- recorded as one, and not a failure. Were it the READY listing, the
+		-- next one is armed instead.
+		if bid and not bid.bought then
+			bid.done, bid.bought = true, true
+			local r = bid.row
+			if bid.failed and (r.fail or 0) > 0 then r.fail = r.fail - 1 end
+			if bid.missed and (r.missed or 0) > 0 then r.missed = r.missed - 1 end
+			Debug("bought late: %s for %d (auction %s), %.1f s after the press; the client: %s",
+				ns.RowName(bid.row), bid.L.price, tostring(auctionID), Now() - bid.at, TraceText(bid))
+			RecordPurchase(bid.row, bid.L)
+			DropListing(bid.row, auctionID)
+			if B.state == "ARMED" and B.row == bid.row and B.listing and B.listing.id == auctionID then
+				B.Arm(B.row)
+			end
+			S.needSort = true
+			ns.Refresh()
+		end
+		return
+	end
+	if bid then bid.done, bid.bought = true, true end
+	Debug("bought: %s for %d (auction %s) after %.2f s; the client: %s", ns.RowName(row), L.price,
+		tostring(auctionID), Now() - (B.sentAt or Now()), TraceText(bid))
+	RecordPurchase(row, L)
+	row.fail = 0
+	B.lastTouch = Now()
+	B.gapUntil = Now() + GAP -- the moment for scan work: well before your next press
 	L.qty = (L.qty or 1) - 1
 	if L.qty <= 0 and row.listings then
 		for i = 1, #row.listings do
@@ -2502,7 +2637,10 @@ end
 function B.OnError(err)
 	if B.state ~= "BUYING" then return end
 	local row, L = B.row, B.listing
-	Debug("purchase error %s on auction %s", tostring(err), tostring(L and L.id))
+	local bid = B.bid
+	if bid then bid.done = true end
+	Debug("purchase error %s on auction %s after %.2f s; the client: %s", tostring(err), tostring(L and L.id),
+		Now() - (B.sentAt or Now()), TraceText(bid))
 	if err == EnumValue("AuctionHouseError", "NotEnoughMoney", 0) then
 		B.state = "NOMONEY"
 		ns.Refresh()
@@ -2518,11 +2656,26 @@ function B.OnError(err)
 	if not row then return B.Advance() end
 	row.fail = row.fail + 1
 	row.missed = (row.missed or 0) + 1
+	if bid then bid.failed, bid.missed = true, true end -- undone should it complete after all
 	if row.fail >= 3 then
 		row.alive, row.status = false, "error"
 		return B.Advance()
 	end
 	Research(row)
+end
+
+-- The game refused a call of ours: it lets only a key press or click buy.
+-- Nothing went out, so the same listing stays READY.
+function B.OnBlocked(fn)
+	if B.state ~= "BUYING" or not tostring(fn):find("PlaceBid", 1, true) then return end
+	local bid = B.bid
+	if bid then
+		bid.done = true
+		B.bids[bid.id] = nil
+	end
+	B.state = "ARMED"
+	ns.Notice("The game did not let that purchase through: it lets only a key press or a click buy. Press Buy again.", 4)
+	ns.Refresh()
 end
 
 function B.Skip()
@@ -3308,6 +3461,15 @@ local function LogSession()
 		((db.sellAlert or 0) > 0) and string.format("%s%% and %d", tostring(db.sellAlert), db.sellMin or 0) or "off")
 end
 
+-- Client events and stray answers go into the trace of whatever of ours is
+-- waiting: the request in flight and the purchase not answered yet.
+local function ClientNote(what)
+	if Q.active then TraceAdd(Q.active, what) end
+	local bid = B.bid
+	if bid and not bid.done then TraceAdd(bid, what) end
+end
+ns.ClientNote = ClientNote
+
 function ns.OnEvent(event, a1, a2)
 	if event == "AUCTION_HOUSE_SHOW" then
 		ns.ahOpen = true
@@ -3350,11 +3512,31 @@ function ns.OnEvent(event, a1, a2)
 	elseif event == "ITEM_KEY_ITEM_INFO_RECEIVED" then
 		if #S.rows > 0 then ns.Refresh() end
 	elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
+		ClientNote("ready")
 		Q.Pump()
+	elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_QUEUED" then
+		ClientNote("queued")
+	elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_SENT" then
+		ClientNote("sent")
+	elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED" then
+		ClientNote("answered")
 	elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
+		ClientNote("dropped")
 		local r = Q.active
-		Debug("throttle: the client dropped %s %s, sending it again", tostring(r and r.kind), tostring(r and r.label or ""))
-		Q.OnDropped()
+		if r then
+			Debug("throttle: the client dropped %s %s, sending it again", tostring(r.kind), tostring(r.label or ""))
+			Q.OnDropped()
+		elseif not (B.bid and not B.bid.done) then
+			-- during a purchase it shows on the purchase's line instead
+			local since = B.sentAt and Now() - B.sentAt
+			Debug("throttle: the client dropped a message that was not one of ours%s",
+				(since and since < 60) and string.format(" (%.1f s after the last purchase)", since) or "")
+		end
+	elseif event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN" then
+		if type(a1) == "string" and string.lower(a1) == string.lower(ADDON) then
+			Debug("the game blocked %s from DE Sniper (%s)", tostring(a2), event)
+			B.OnBlocked(a2)
+		end
 	else
 		Q.OnEvent(event, a1, a2)
 	end
@@ -3371,10 +3553,16 @@ function ns.Tick()
 			B.Verify(row)
 		end
 		Q.Pump()
-		if B.state == "BUYING" and Now() - (B.sentAt or 0) > 6 then
-			-- No answer either way: read the item again rather than guess.
+		if B.state == "BUYING" and Now() - (B.sentAt or 0) > BID_WAIT then
+			-- No answer either way: read the item again rather than guess. If
+			-- the purchase went through after all, its late answer records it.
+			local bid = B.bid
+			Debug("buy: no answer for auction %s in %.1f s; the client: %s", tostring(bid and bid.id),
+				Now() - (B.sentAt or 0), TraceText(bid))
+			ns.Notice("The auction house did not answer that purchase. Checking the item again - press Buy once it is READY.", 4)
 			if B.row then
 				B.row.fail = B.row.fail + 1
+				if bid then bid.failed = true end
 				if B.row.fail >= 3 then
 					B.row.alive, B.row.status = false, "error"
 					B.Advance()
@@ -3422,6 +3610,8 @@ local EVENTS = {
 	"AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED", "AUCTION_HOUSE_BROWSE_FAILURE",
 	"ITEM_SEARCH_RESULTS_UPDATED", "COMMODITY_SEARCH_RESULTS_UPDATED",
 	"AUCTION_HOUSE_THROTTLED_SYSTEM_READY", "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED",
+	"AUCTION_HOUSE_THROTTLED_MESSAGE_QUEUED", "AUCTION_HOUSE_THROTTLED_MESSAGE_SENT",
+	"AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED", "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN",
 	"AUCTION_HOUSE_PURCHASE_COMPLETED", "AUCTION_HOUSE_SHOW_ERROR",
 	"GET_ITEM_INFO_RECEIVED", "ITEM_DATA_LOAD_RESULT", "ITEM_KEY_ITEM_INFO_RECEIVED",
 }

@@ -37,6 +37,9 @@ local KNOWN_EVENTS = {
 	UNIT_SPELLCAST_FAILED = true, UNIT_SPELLCAST_INTERRUPTED = true, ITEM_LOCK_CHANGED = true,
 	LOOT_READY = true, LOOT_OPENED = true, CHAT_MSG_LOOT = true, BAG_UPDATE_DELAYED = true,
 	PLAYER_REGEN_ENABLED = true, SKILL_LINES_CHANGED = true, UNIT_AURA = true,
+	AUCTION_HOUSE_THROTTLED_MESSAGE_QUEUED = true, AUCTION_HOUSE_THROTTLED_MESSAGE_SENT = true,
+	AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED = true,
+	ADDON_ACTION_BLOCKED = true, ADDON_ACTION_FORBIDDEN = true,
 }
 
 -- hooksecurefunc: the hook runs after the original. Mock.reset undoes them.
@@ -538,6 +541,9 @@ function Mock.reset()
 	AH.commodities = {}   -- [itemID] = { { unitPrice, quantity }, ... }
 	AH.browseOverride = {} -- [keystring] = stale min price the browse reports
 	AH.noAnswer = {}      -- [itemID] = true: searches for it never answer
+	AH.slow = {}          -- [itemID] = seconds: its searches are answered that late
+	AH.bidSilent = false  -- true: purchases get no answer at all
+	AH.bidLatency = nil   -- seconds until a purchase is answered (default: latency)
 	AH.keysSilent = false -- true: SearchForItemKeys never answers
 	C_AuctionHouse.SearchForItemKeys = AH.SearchForItemKeys
 	AH.nextId = 5000
@@ -582,13 +588,27 @@ function Mock.calls(kind)
 	return n
 end
 
+-- Like the client's throttled message system: each message is sent (or
+-- queued, when sent while not ready), its answer is received, then the
+-- system is ready for the next.
 local function throttle(kind, detail)
 	AH.log[#AH.log + 1] = { kind = kind, detail = detail, at = clock }
+	local word = AH.ready and "AUCTION_HOUSE_THROTTLED_MESSAGE_SENT" or "AUCTION_HOUSE_THROTTLED_MESSAGE_QUEUED"
 	if not AH.ready then AH.violations = AH.violations + 1 end
 	AH.ready = false
+	fire(word)
 	after(AH.cooldown or 0.3, function()
 		AH.ready = true
 		fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+	end)
+end
+
+-- An answer from the server: the client says it received it, then the
+-- results event follows.
+local function respond(delay, fn)
+	after(delay, function()
+		fire("AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED")
+		fn()
 	end)
 end
 
@@ -635,10 +655,10 @@ function C_AuctionHouse.SendBrowseQuery(query)
 	table.sort(order, function(x, y) return x.minPrice < y.minPrice end)
 	AH.browseAll, AH.browseLoaded = order, 0
 	if AH.failBrowse then
-		after(AH.latency or 0.2, function() fire("AUCTION_HOUSE_BROWSE_FAILURE") end)
+		respond(AH.latency or 0.2, function() fire("AUCTION_HOUSE_BROWSE_FAILURE") end)
 		return
 	end
-	after(AH.latency or 0.2, function()
+	respond(AH.latency or 0.2, function()
 		AH.browseLoaded = math.min(AH.pageSize, #AH.browseAll)
 		fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
 	end)
@@ -674,7 +694,7 @@ function AH.SearchForItemKeys(keys, sorts)
 	end
 	table.sort(order, function(x, y) return x.minPrice < y.minPrice end)
 	AH.browseAll, AH.browseLoaded = order, 0
-	after(AH.latency or 0.2, function()
+	respond(AH.latency or 0.2, function()
 		AH.browseLoaded = #AH.browseAll
 		fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
 	end)
@@ -693,7 +713,7 @@ end
 
 function C_AuctionHouse.RequestMoreBrowseResults()
 	throttle("more")
-	after(AH.latency or 0.2, function()
+	respond(AH.latency or 0.2, function()
 		local added = {}
 		local to = math.min(AH.browseLoaded + AH.pageSize, #AH.browseAll)
 		for i = AH.browseLoaded + 1, to do added[#added + 1] = AH.browseAll[i] end
@@ -712,8 +732,9 @@ function C_AuctionHouse.SendSearchQuery(key, sorts, separateOwnerItems)
 	throttle("search", key.itemID)
 	local id = key.itemID
 	if AH.noAnswer[id] then return end
+	local delay = AH.slow[id] or AH.latency or 0.2
 	if AH.commodities[id] then
-		after(AH.latency or 0.2, function()
+		respond(delay, function()
 			local list = {}
 			for _, c in ipairs(AH.commodities[id]) do
 				list[#list + 1] = { itemID = id, unitPrice = c[1], quantity = c[2], numOwnerItems = c.own and c[2] or 0, auctionID = 0 }
@@ -725,7 +746,7 @@ function C_AuctionHouse.SendSearchQuery(key, sorts, separateOwnerItems)
 		return
 	end
 	local ks = keystr(key)
-	after(AH.latency or 0.2, function()
+	respond(delay, function()
 		local list = {}
 		for _, a in ipairs(AH.auctions) do
 			if a.itemID == id and a.level == (key.itemLevel or 0) and a.suffix == (key.itemSuffix or 0) then
@@ -766,7 +787,9 @@ function GetMoney() return AH.money end
 function C_AuctionHouse.PlaceBid(auctionID, amount)
 	assert(type(auctionID) == "number" and type(amount) == "number", "PlaceBid needs numbers")
 	AH.log[#AH.log + 1] = { kind = "bid", detail = auctionID, amount = amount, at = clock }
-	after(AH.latency or 0.2, function()
+	fire("AUCTION_HOUSE_THROTTLED_MESSAGE_SENT")
+	if AH.bidSilent then return end
+	respond(AH.bidLatency or AH.latency or 0.2, function()
 		if AH.busyOnce then
 			AH.busyOnce = false
 			fire("AUCTION_HOUSE_SHOW_ERROR", 7)

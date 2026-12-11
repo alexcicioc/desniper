@@ -1,4 +1,4 @@
-DE Sniper 0.11.0 - for WoW Forever (client 1.60.1)
+DE Sniper 0.11.1 - for WoW Forever (client 1.60.1)
 
 Finds auction house gear that is worth more disenchanted than it costs, and
 buys it one key press at a time, inside the margin you set.
@@ -23,6 +23,10 @@ THE WINDOW
                   re-prices the materials)
   Buy             buys the item shown as READY. One press buys one item.
                   When nothing is ready it rescans, or says why it did nothing.
+                  A purchase is normally confirmed within a second. With no
+                  answer after 3 seconds the window says so and the item is
+                  read again; press Buy once it is READY. If that purchase
+                  went through after all, it is still recorded, once.
   Accept / Skip   Accept buys a greyed row you clicked; Skip passes on the
                   current item. See "Confirmations".
   Min margin %    smallest expected profit as a percentage of the price, after
@@ -176,8 +180,10 @@ STATISTICS
   vs avg says whether your disenchants gave more or less than the tables the
   addon values items with. A few dozen disenchants are mostly luck; over
   hundreds, a kind or a material that stays far off means the table is
-  wrong for WoW Forever. Under the summary: the same by kind of item and by
-  material.
+  wrong for WoW Forever. That is how green weapons of item level 26-30 were
+  found to give Greater Magic Essence here, not Greater Astral Essence as in
+  Classic: they are valued that way now. Under the summary: the same by kind
+  of item and by material.
   Worth is the lowest AH price after the 5% cut. Deposits and the undercut
   you may need to sell are not counted, and prices are as old as your last
   visit to the auction house (the bottom line says how old).
@@ -321,11 +327,13 @@ MATERIAL PRICES
     down), so nothing is listed, let alone bought, on prices from an
     earlier visit. Later scans read the listings first and keep the
     materials behind them fresh. Shift-click on Scan prices them all again.
-  * A lookup the auction house does not answer, or answers with nothing
-    listed, is not a fresh price. That material is asked for again after
-    20 seconds, and Buy does not buy on its old price in the meantime: it
-    says which material it is waiting for. After three empty answers in a
-    row a material counts as "not listed now" and keeps its last price.
+  * Answers take about a tenth of a second. A lookup with no answer after
+    2 seconds is asked again at once; with none after that, or an answer
+    with nothing listed, it is not a fresh price. That material is asked
+    for again after 20 seconds, and Buy does not buy on its old price in
+    the meantime: it says which material it is waiting for. An answer that
+    does come late is still used. After three empty answers in a row a
+    material counts as "not listed now" and keeps its last price.
   * The window's top line says how the prices are taken ("materials: lowest
     ask") and how old they are, in red when well past due. Hover it for
     every material behind the list: its price and how it was taken - the
@@ -371,8 +379,10 @@ THE LOG
   back: how long each answer took, timeouts, how many listings and units
   each material has and its cheapest few (prices in copper), the pages a
   scan reads, what the buyer gets ready and buys, and what each disenchant
-  gave. It shows how this auction house really behaves, and why a price
-  was what it was. It is on by default and keeps the newest 6,000 to 8,000
+  gave. For a query or purchase that got no answer (and on each purchase's
+  line) it also notes what the game client did meanwhile: queued, sent,
+  answered, dropped. It shows how this auction house really behaves, and
+  why a price was what it was. It is on by default and keeps the newest 6,000 to 8,000
   lines (several hours of play).
   The game writes it into WTF/Account/<your account>/SavedVariables/
   DESniper.lua when you log out or /reload: send that file along with a

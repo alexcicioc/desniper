@@ -3034,5 +3034,198 @@ scenario("which hours of the day materials sell for most", function()
 	ns.Sell.Show()
 end)
 
+scenario("green weapons of item level 26-30 give Greater Magic Essence on Forever", function()
+	world()
+	local G_MAGIC = 10939
+	Mock.AH.commodities[G_MAGIC] = { { 600, 40 } }
+	local ns = start()
+	scan(ns)
+	local w, a = ns.Bracket(2, "weapon", 27), ns.Bracket(2, "armor", 27)
+	eq(w.drops[2].mat, G_MAGIC, "a weapon's essence is Greater Magic Essence")
+	eq(w.drops[2].chance, 0.75, "three times in four")
+	eq(w.drops[1].mat, SOUL, "its dust is still Soul Dust")
+	eq(w.drops[3].mat, L_GLIM, "and its shard a Large Glimmering Shard")
+	eq(a.drops[2].mat, G_ASTRAL, "armor of the same level still gives Greater Astral Essence")
+	local e = ns.ExpectedOut(2, "weapon", 30)
+	check(e[G_MAGIC] and math.abs(e[G_MAGIC] - 1.125) < 1e-9, "1.125 Greater Magic Essence on average")
+	eq(e[G_ASTRAL], nil, "and no Greater Astral Essence")
+	-- 20% x 1.5 Soul Dust at 400, 75% x 1.5 at 600, 5% of a shard at 4000, less the 5% cut
+	eq((ns.Value(2, "weapon", 27)), 945, "valued on Greater Magic Essence")
+	eq(ns.Bracket(2, "weapon", 22).drops[2].mat, L_ASTRAL, "weapons of 21-25 are unchanged")
+	eq(ns.Bracket(2, "weapon", 31).drops[2].mat, 11134, "and so are those of 31-35")
+end)
+
+scenario("a material lookup with no answer is asked again at once, and given up on after 2 s", function()
+	world()
+	local ns = start()
+	scan(ns)
+	Mock.AH.noAnswer[SOUL] = true
+	local before = Mock.calls("search")
+	ns.StartMats({ SOUL })
+	Mock.advance(2.1)
+	local line = logHas(ns, "timeout: mat " .. SOUL .. ", no answer in 2.")
+	check(line and line:find("(try 1 of 2); the client: sent 0.00", 1, true),
+		"the first try is given up on after 2 s, with what the client did: " .. tostring(line))
+	eq(ns.sdb.mats[SOUL].misses, nil, "not a miss yet")
+	Mock.advance(2.1)
+	eq(Mock.calls("search") - before, 2, "asked twice, the second time straight away")
+	check(logHas(ns, "(try 2 of 2)"), "the second try is given up on too")
+	check(logHas(ns, ns.MatName(SOUL) .. ": timeout, its price of 400 stays due (miss 1)"), "and only then is it a miss")
+	eq(ns.sdb.mats[SOUL].misses, 1, "one miss")
+end)
+
+scenario("an answer that comes after the addon stopped waiting still prices the material", function()
+	world()
+	local ns = start()
+	scan(ns)
+	Mock.AH.slow[SOUL] = 5
+	Mock.AH.commodities[SOUL] = { { 450, 50 } }
+	ns.StartMats({ SOUL })
+	Mock.advance(4.5)
+	eq(ns.sdb.mats[SOUL].misses, 1, "both tries given up on")
+	eq(ns.sdb.mats[SOUL].price, 400, "the old price meanwhile")
+	Mock.advance(1)
+	local line = logHas(ns, "late answer: mat " .. SOUL)
+	check(line and line:find("5.0 s after it was first asked (given up after 2.0 s)", 1, true), "the log says it came late: " .. tostring(line))
+	eq(ns.sdb.mats[SOUL].price, 450, "its price is taken")
+	eq(ns.sdb.mats[SOUL].misses, nil, "and the miss forgotten")
+	Mock.advance(3)
+	local n = 0
+	for _, l in ipairs(ns.db.debugLog) do
+		if l:find("late answer: mat " .. SOUL, 1, true) then n = n + 1 end
+	end
+	eq(n, 1, "the second try's answer is not taken again")
+	-- given up on, then asked again and answered: a results event after that
+	-- is not the old request's late answer
+	Mock.AH.slow[SOUL] = nil
+	Mock.AH.noAnswer[SOUL] = true
+	ns.StartMats({ SOUL })
+	Mock.advance(4.5)
+	Mock.AH.noAnswer[SOUL] = nil
+	ns.StartMats({ SOUL })
+	Mock.advance(1)
+	Mock.fire("COMMODITY_SEARCH_RESULTS_UPDATED", SOUL)
+	n = 0
+	for _, l in ipairs(ns.db.debugLog) do
+		if l:find("late answer: mat " .. SOUL, 1, true) then n = n + 1 end
+	end
+	eq(n, 1, "an answer taken settles the requests before it")
+end)
+
+scenario("a purchase with no answer is given up on after 3 s, and the next press buys", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	scan(ns)
+	eq(ns.B.state, "ARMED", "READY")
+	Mock.AH.bidSilent = true
+	ns.B.Press()
+	Mock.advance(2.5)
+	eq(ns.B.state, "BUYING", "still waiting after 2.5 s")
+	Mock.advance(1)
+	local line = logHas(ns, "buy: no answer for auction")
+	check(line and line:find("the client: sent 0.00", 1, true), "the log says so, with what the client did: " .. tostring(line))
+	check((ns.NoticeText() or ""):find("did not answer that purchase", 1, true), "the window says so: " .. tostring(ns.NoticeText()))
+	Mock.advance(1)
+	eq(ns.B.state, "ARMED", "the item was read again and is READY")
+	Mock.AH.bidSilent = false
+	press(ns)
+	eq(ns.S.session.count, 1, "the next press buys it")
+	eq(#ns.db.log, 1, "one purchase recorded")
+	local bought = logHas(ns, "bought: Bandit Cloak for 500")
+	check(bought and bought:find("after 0.2", 1, true) and bought:find("the client: sent 0.00", 1, true)
+		and bought:find("answered 0.2", 1, true), "the purchase's line says how it went: " .. tostring(bought))
+end)
+
+scenario("a purchase answered after the addon stopped waiting is still recorded, once", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	Mock.auction(1001, 520)
+	scan(ns)
+	Mock.AH.bidLatency = 5
+	ns.B.Press()
+	Mock.advance(3.6)
+	check(logHas(ns, "buy: no answer for auction"), "given up on after 3 s")
+	eq(ns.B.state, "ARMED", "the item was read again: the listing is still there")
+	eq(ns.B.listing and ns.B.listing.price, 500, "READY on the same listing")
+	Mock.advance(2)
+	local line = logHas(ns, "bought late: Bandit Cloak for 500")
+	check(line and line:find("5.0 s after the press", 1, true), "the late purchase is logged: " .. tostring(line))
+	eq(ns.S.session.count, 1, "and counted")
+	eq(#ns.db.log, 1, "and recorded for the statistics")
+	eq(ns.db.log[1].price, 500, "at what it cost")
+	eq(ns.B.listing and ns.B.listing.price, 520, "the next listing is READY")
+	eq(ns.S.byKey["1001:0:0"].fail, 0, "the late answer is not counted as a failure")
+	Mock.AH.bidLatency = nil
+	press(ns)
+	eq(ns.S.session.count, 2, "the next press buys the next one")
+	eq(Mock.calls("bid"), 2, "two purchases sent in all")
+	eq(Mock.AH.money, 100 * 10000 - 1020, "each paid for once")
+end)
+
+scenario("a purchase that completes after an error it was not the cause of is still recorded", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	Mock.auction(1001, 520)
+	scan(ns)
+	ns.B.Press()
+	-- the error of an earlier purchase, arriving while this one is out
+	Mock.fire("AUCTION_HOUSE_SHOW_ERROR", 4)
+	local row = ns.S.byKey["1001:0:0"]
+	eq(row.fail, 1, "taken for this purchase's error")
+	Mock.advance(1.5)
+	check(logHas(ns, "bought late: Bandit Cloak for 500"), "its completion is recorded all the same")
+	eq(ns.S.session.count, 1, "counted once")
+	eq(#ns.db.log, 1, "and in the purchase log")
+	eq(row.fail, 0, "the failure is undone")
+	eq(row.missed, 0, "and so is the 'already sold' count")
+	Mock.advance(3)
+	eq(ns.B.state, "ARMED", "READY again")
+	eq(ns.B.listing and ns.B.listing.price, 520, "on the next listing")
+	press(ns)
+	eq(ns.S.session.count, 2, "the next press buys it")
+	eq(#ns.db.log, 2, "two purchases recorded")
+end)
+
+scenario("a purchase the game blocks stays READY and says so", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	scan(ns)
+	Mock.AH.bidSilent = true -- a blocked call never reaches the server
+	ns.B.Press()
+	Mock.fire("ADDON_ACTION_BLOCKED", "DESniper", "C_AuctionHouse.PlaceBid()")
+	eq(ns.B.state, "ARMED", "nothing went out: still READY")
+	check(logHas(ns, "the game blocked C_AuctionHouse.PlaceBid() from DE Sniper"), "the log says so")
+	check((ns.NoticeText() or ""):find("Press Buy again", 1, true), "the window says what to do: " .. tostring(ns.NoticeText()))
+	Mock.fire("ADDON_ACTION_BLOCKED", "SomeOtherAddon", "C_AuctionHouse.PlaceBid()")
+	Mock.AH.bidSilent = false
+	press(ns)
+	eq(ns.S.session.count, 1, "the next press buys")
+end)
+
+scenario("a message the client drops during a purchase shows on the purchase's line", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	scan(ns)
+	ns.B.Press()
+	Mock.fire("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
+	Mock.advance(1)
+	eq(ns.S.session.count, 1, "bought")
+	local line = logHas(ns, "bought: Bandit Cloak")
+	check(line and line:find("dropped 0.00", 1, true), "the drop is on the purchase's line: " .. tostring(line))
+	eq(logHas(ns, "throttle: the client dropped"), nil, "not a line of its own")
+	for _ = 1, 200 do
+		if not ns.Q.active then break end
+		Mock.advance(0.05)
+	end
+	Mock.fire("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
+	check(logHas(ns, "throttle: the client dropped a message that was not one of ours"), "with nothing of ours waiting, it says so")
+	eq(logHas(ns, "dropped nil"), nil, "never 'dropped nil'")
+end)
+
 io.write(string.format("%d checks passed, %d failed\n", passed, failed))
 TEST_FAILED = failed

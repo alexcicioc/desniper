@@ -62,16 +62,17 @@ local function B(lo, hi, ...)
 	return { lo = lo, hi = hi, drops = { ... } }
 end
 
--- Uncommon gear: armor leans to dust, weapons to essence.
-local function Green(lo, hi, dust, dmin, dmax, essence, emin, emax, shard, armorChances, weaponChances)
-	local function build(c)
-		local drops = { D(dust, c[1], dmin, dmax), D(essence, c[2], emin, emax) }
+-- Uncommon gear: armor leans to dust, weapons to essence. `weaponEssence`
+-- is for a bracket whose weapons give another essence than its armor.
+local function Green(lo, hi, dust, dmin, dmax, essence, emin, emax, shard, armorChances, weaponChances, weaponEssence)
+	local function build(c, ess)
+		local drops = { D(dust, c[1], dmin, dmax), D(ess, c[2], emin, emax) }
 		if shard and c[3] and c[3] > 0 then
 			drops[#drops + 1] = D(shard, c[3], 1, 1)
 		end
 		return { lo = lo, hi = hi, drops = drops }
 	end
-	return build(armorChances), build(weaponChances)
+	return build(armorChances, essence), build(weaponChances, weaponEssence or essence)
 end
 
 local armor, weapon = {}, {}
@@ -85,7 +86,12 @@ end
 AddGreen(1, 15,    M.STRANGE_DUST,  1, 2, M.L_MAGIC,   1, 2, nil,             { .80, .20 },      { .20, .80 })
 AddGreen(16, 20,   M.STRANGE_DUST,  2, 3, M.G_MAGIC,   1, 2, M.S_GLIMMERING,  { .75, .20, .05 }, { .20, .75, .05 })
 AddGreen(21, 25,   M.STRANGE_DUST,  4, 6, M.L_ASTRAL,  1, 2, M.S_GLIMMERING,  { .75, .15, .10 }, { .15, .75, .10 })
-AddGreen(26, 30,   M.SOUL_DUST,     1, 2, M.G_ASTRAL,  1, 2, M.L_GLIMMERING,  { .75, .20, .05 }, { .20, .75, .05 })
+AddGreen(26, 30,   M.SOUL_DUST,     1, 2, M.G_ASTRAL,  1, 2, M.L_GLIMMERING,  { .75, .20, .05 }, { .20, .75, .05 },
+	-- Forever, not Classic: weapons here give Greater Magic Essence. 16 wands
+	-- and bows of item level 26-27 disenchanted in December 2026 gave it 14
+	-- times and Greater Astral Essence never (their dust and shards were of
+	-- this bracket). Melee weapons were not seen yet.
+	M.G_MAGIC)
 AddGreen(31, 35,   M.SOUL_DUST,     2, 5, M.L_MYSTIC,  1, 2, M.S_GLOWING,     { .75, .20, .05 }, { .20, .75, .05 })
 AddGreen(36, 40,   M.VISION_DUST,   1, 2, M.G_MYSTIC,  1, 2, M.L_GLOWING,     { .75, .20, .05 }, { .20, .75, .05 })
 AddGreen(41, 45,   M.VISION_DUST,   2, 5, M.L_NETHER,  1, 2, M.S_RADIANT,     { .75, .20, .05 }, { .20, .75, .05 })

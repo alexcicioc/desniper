@@ -19,15 +19,18 @@ and keeps track of what that really earned.
   cast.
 - **Statistics**: real profit from what the disenchants gave against what
   was paid, per kind of item and per material, and a measured Arcane
-  Salvager bonus.
+  Salvager bonus. The disenchant tables are Classic's, corrected where
+  Forever's results differ (green weapons of item level 26-30 give Greater
+  Magic Essence).
 - **When to sell**: what you bought and have not disenchanted, its
   materials' lowest asks then and now, an alert at the auction house when
   they are up, and which hours of the day your materials sell for most.
 - **Item tooltips**: what any item disenchants into, each material with its
   chance, quantity and price, and the expected value, like Disenchantry's.
-- **A log** of what the auction house answers (timings, timeouts, each
-  material's cheapest listings) and what the addon did, kept in the saved
-  variables to look at afterwards.
+- **A log** of what the auction house answers (timings, timeouts and what
+  the client did with a query that got no answer, each material's cheapest
+  listings) and what the addon did, kept in the saved variables to look at
+  afterwards.
 - **Minimap button** to open all of it.
 
 The in-game guide is [DESniper/README.txt](DESniper/README.txt).
