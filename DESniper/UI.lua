@@ -103,6 +103,27 @@ local function HideTooltip()
 	if GameTooltip then GameTooltip:Hide() end
 end
 
+-- The line at the top: every material price behind the values, and how it
+-- was taken.
+local function ShowMatsTooltip(self)
+	if not GameTooltip then return end
+	local rule, rows = ns.MatLines()
+	GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+	GameTooltip:AddLine("Material prices")
+	GameTooltip:AddLine(rule, 0.75, 0.75, 0.75, true)
+	if #rows == 0 then
+		GameTooltip:AddLine("None yet: open the auction house.", 1, 0.6, 0.1)
+	end
+	for i = 1, #rows do
+		local r = rows[i]
+		local cr, cg, cb = 1, 1, 1
+		if r[3] ~= "ffffffff" then cr, cg, cb = 1, 0.56, 0.13 end
+		GameTooltip:AddDoubleLine(r[1], r[2], 1, 1, 1, cr, cg, cb)
+	end
+	GameTooltip:AddLine("/des mats prints them in chat; /des price sets one by hand.", 0.6, 0.6, 0.6, true)
+	GameTooltip:Show()
+end
+
 local function ShowRowTooltip(self)
 	local row = self.row
 	if not row or not GameTooltip then return end
@@ -275,6 +296,19 @@ local function Build()
 	frame.limits = Text(frame, "GameFontDisableSmall")
 	frame.limits:SetPoint("TOPLEFT", 96, -12)
 	frame.limits:SetPoint("RIGHT", frame, "RIGHT", -34, 0)
+	-- hovering it lists every material price behind the values
+	local lh = CreateFrame("Frame", nil, frame)
+	lh:SetPoint("TOPLEFT", 96, -8)
+	lh:SetPoint("BOTTOMRIGHT", frame, "TOPRIGHT", -34, -24)
+	if lh.SetMouseClickEnabled and lh.SetMouseMotionEnabled then
+		lh:SetMouseMotionEnabled(true)
+		lh:SetMouseClickEnabled(false) -- the window still drags from here
+	else
+		lh:EnableMouse(true)
+	end
+	lh:SetScript("OnEnter", ShowMatsTooltip)
+	lh:SetScript("OnLeave", HideTooltip)
+	frame.limitsHover = lh
 
 	------------------------------------------------------------------
 	-- Buttons

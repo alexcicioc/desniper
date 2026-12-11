@@ -72,6 +72,25 @@ local function press(ns)
 	Mock.advance(1.5)
 end
 
+-- The first line of the log containing `text` (plain), or nil.
+local function logHas(ns, text)
+	local log = ns.db.debugLog or {}
+	for i = 1, #log do
+		if log[i]:find(text, 1, true) then return log[i] end
+	end
+	return nil
+end
+
+-- How many times the auction house was asked for this item.
+local function asked(id, from)
+	local n = 0
+	for i = from or 1, #Mock.AH.log do
+		local e = Mock.AH.log[i]
+		if e.kind == "search" and e.detail == id then n = n + 1 end
+	end
+	return n
+end
+
 local function alive(ns)
 	local n = 0
 	for _, r in ipairs(ns.S.rows) do if r.alive then n = n + 1 end end
@@ -530,13 +549,15 @@ scenario("slash commands", function()
 	ns.Slash("key f")             eq(ns.db.key, "F", "key")
 	ns.Slash("mats") ns.Slash("stats") ns.Slash("settings") ns.Slash("help") ns.Slash("nonsense")
 	ns.Slash("key none")          eq(ns.db.key, nil, "key removed")
-	ns.Slash("debug")             eq(ns.db.debug, true, "debug on")
+	eq(ns.db.debug, true, "the log is on from the start")
+	ns.Slash("debug off")         eq(ns.db.debug, false, "log off")
+	ns.Slash("debug")             eq(ns.db.debug, true, "a bare /des debug turns it back on")
 	Mock.auction(1001, 500)
 	ns.db.qualities[3] = true
 	scan(ns) press(ns)
-	check(#ns.db.debugLog > 10, "trace recorded")
+	check(#ns.db.debugLog > 10, "log recorded")
 	ns.Slash("debug dump")
-	ns.Slash("debug")             eq(ns.db.debug, false, "debug off")
+	ns.Slash("trace off")         eq(ns.db.debug, false, "/des trace is the same command")
 end)
 
 scenario("changing a limit re-checks the armed listing", function()
@@ -1311,7 +1332,7 @@ scenario("no purchase on material prices that are overdue", function()
 	Mock.advance(6)
 	check(ns.MatsAge(ns.MatsNeeded()) < 60, "prices are current again")
 	eq(ns.B.state, "ARMED", "still armed: it still passes")
-	check(ns.LimitsText():find("materials priced", 1, true), "the header shows how old the prices are")
+	check(ns.LimitsText():find("materials: lowest ask, ", 1, true), "the header shows how and how long ago the prices were taken")
 	press(ns)
 	eq(Mock.calls("bid"), 1, "and now it buys")
 	ns.Slash("mats") ns.Slash("matrefresh 90") ns.Slash("settings")
@@ -2147,25 +2168,56 @@ scenario("quick checks cover the whole list", function()
 	check(r and r.alive and r.shownPrice == 100, "row 120 refreshed by the quick check")
 end)
 
-scenario("opening the auction house: listings first, materials after", function()
+scenario("opening the auction house: every material first, then listings", function()
 	world()
 	local ns = start()
-	scan(ns) -- the materials were looked up on an earlier visit
+	scan(ns) -- the materials were priced on an earlier visit
 	Mock.fire("AUCTION_HOUSE_CLOSED")
 	Mock.advance(1)
 	for _, m in pairs(ns.sdb.mats) do m.checked, m.t = time() - 7200, time() - 7200 end
+	Mock.AH.commodities[SOUL] = { { 300, 50 } } -- cheaper since
 	Mock.auction(1001, 400)
 	ns.db.auto = true
 	local first = #Mock.AH.log + 1
 	open(ns)
-	Mock.advance(8)
-	eq(Mock.AH.log[first] and Mock.AH.log[first].kind, "browse", "the first query reads listings")
-	eq(ns.B.state, "ARMED", "READY within seconds")
-	-- its materials were re-priced as soon as it was armed, so the press buys
-	check(#ns.StaleMats(ns.MatsNeeded({ ns.B.row }), ns.db.matSecs) == 0, "its materials are fresh already")
+	Mock.advance(20)
+	local firstBrowse
+	for i = first, #Mock.AH.log do
+		if Mock.AH.log[i].kind == "browse" then
+			firstBrowse = i
+			break
+		end
+	end
+	check(firstBrowse, "the listings were read")
+	local missing = {}
+	for _, id in ipairs(ns.MAT_ORDER) do
+		if asked(id, first) == 0 or asked(id, firstBrowse or first) == asked(id, first) then missing[#missing + 1] = id end
+	end
+	eq(table.concat(missing, " "), "", "every material is priced before any listing is read")
+	eq(ns.RawMatPrice(SOUL), 300, "at today's price")
+	eq(ns.B.state, "ARMED", "READY once the listings are read")
+	eq(ns.B.row and ns.B.row.value, ns.Value(2, "armor", 28), "valued on today's prices")
+	check(logHas(ns, "scan (auto): all " .. #ns.MAT_ORDER .. " materials first"), "the log says so")
 	press(ns)
 	eq(Mock.calls("bid"), 1, "the first press buys")
-	-- first use ever: all materials first, as before
+	-- later scans in the same visit read the listings first
+	ns.db.auto = false
+	Mock.advance(30)
+	check(not ns.S.scanning, "nothing running")
+	first = #Mock.AH.log + 1
+	check(ns.StartScan(), "scan starts")
+	Mock.advance(0.1)
+	eq(Mock.AH.log[first] and Mock.AH.log[first].kind, "browse", "a second scan reads listings first")
+	-- the next visit prices them all first again
+	Mock.advance(40)
+	Mock.fire("AUCTION_HOUSE_CLOSED")
+	Mock.advance(1)
+	open(ns)
+	first = #Mock.AH.log + 1
+	check(ns.StartScan(), "scan starts")
+	Mock.advance(0.1)
+	eq(Mock.AH.log[first] and Mock.AH.log[first].kind, "search", "a new visit prices materials first")
+	-- first use ever: the same
 	world()
 	ns = Mock.load(ADDON_DIR)
 	open(ns)
@@ -2173,6 +2225,171 @@ scenario("opening the auction house: listings first, materials after", function(
 	ns.StartScan()
 	Mock.advance(0.1)
 	eq(Mock.AH.log[first] and Mock.AH.log[first].kind, "search", "with nothing known, materials come first")
+end)
+
+scenario("a material lookup without an answer is not a fresh price", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	scan(ns)
+	eq(ns.B.state, "ARMED", "armed")
+	-- the auction house stops answering for Soul Dust, and every price is due
+	Mock.AH.noAnswer[SOUL] = true
+	for _, m in pairs(ns.sdb.mats) do m.checked = time() - 1000 end
+	Mock.advance(15)
+	local m = ns.sdb.mats[SOUL]
+	check(time() - m.checked >= 1000, "no answer does not count as looked up")
+	eq(m.missWhy, "timeout", "the miss is noted")
+	eq(m.price, 400, "its last price stays")
+	check(time() - ns.sdb.mats[L_GLIM].checked < 20, "the others were priced")
+	check(ns.MatsAge(ns.MatsNeeded({ ns.B.row })) >= 1000, "the item's prices count as old")
+	check(ns.LimitsText():find("ff6060", 1, true), "the top line shows them as old")
+	local saw
+	for _, l in ipairs(ns.Breakdown(ns.B.row)) do
+		if l[1]:find(ns.MatName(SOUL), 1, true) and l[2]:find("(no answer)", 1, true) then saw = true end
+	end
+	check(saw, "the item's breakdown says the price got no answer")
+	local _, long = ns.MatBasis(SOUL)
+	check(long:find("no answer to the last lookup, asking again", 1, true), "and how it is priced says so: " .. long)
+	check(logHas(ns, ns.MatName(SOUL) .. ": timeout, its price of 400 stays due"), "the log has the timeout")
+	-- a press does not buy on the old price, and says why
+	ns.B.Press()
+	Mock.advance(0.5)
+	eq(Mock.calls("bid"), 0, "not bought on the old price")
+	check(ns.NoticeText() and ns.NoticeText():find("No fresh price for " .. ns.MatName(SOUL), 1, true), "and says why")
+	-- asked again after a pause, not on every tick
+	local before = asked(SOUL)
+	Mock.advance(8)
+	check(asked(SOUL) - before <= 1, "not asked again on every tick")
+	-- once it answers again, the price is fresh and the press buys
+	Mock.AH.noAnswer[SOUL] = nil
+	Mock.advance(30)
+	check(time() - ns.sdb.mats[SOUL].checked < 30, "priced again")
+	eq(ns.sdb.mats[SOUL].misses, nil, "the misses are forgotten")
+	press(ns)
+	eq(Mock.calls("bid"), 1, "and now it buys")
+end)
+
+scenario("a material with nothing listed keeps its last price after a few answers", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	Mock.auction(1001, 510) -- still listed after one is bought: its materials stay wanted
+	scan(ns)
+	Mock.AH.commodities[SOUL] = {} -- an answer with no listings
+	ns.sdb.mats[SOUL].checked = time() - 1000
+	Mock.advance(3)
+	local m = ns.sdb.mats[SOUL]
+	eq(m.missWhy, "empty", "an empty answer is noted")
+	check(time() - m.checked >= 1000, "but does not count as looked up yet")
+	eq(m.price, 400, "the last price stays")
+	Mock.advance(50)
+	check(m.unlisted, "after a few, it is taken as not listed")
+	check(time() - m.checked < 30, "and counts as looked up")
+	local _, long = ns.MatBasis(SOUL)
+	check(long:find("not listed now", 1, true), "how it is priced says so")
+	press(ns)
+	eq(Mock.calls("bid"), 1, "the item is bought on its last price")
+	-- listed again: priced as usual
+	Mock.AH.commodities[SOUL] = { { 380, 20 } }
+	m.checked = time() - 1000
+	Mock.advance(3)
+	eq(ns.sdb.mats[SOUL].price, 380, "priced again")
+	eq(ns.sdb.mats[SOUL].unlisted, nil, "and listed")
+end)
+
+scenario("the top line says how materials are priced; hovering it lists them", function()
+	world()
+	local ns = start()
+	Mock.auction(1001, 500)
+	scan(ns)
+	check(ns.LimitsText():find("materials: lowest ask, ", 1, true), "the top line says how")
+	local hover = DESniperFrame.limitsHover
+	local function hoverLines()
+		hover:GetScript("OnEnter")(hover)
+		local out = {}
+		for _, l in ipairs(GameTooltip._lines) do out[l.left] = l.right or true end
+		hover:GetScript("OnLeave")(hover)
+		return out, GameTooltip._lines
+	end
+	local byName, lines = hoverLines()
+	eq(lines[1] and lines[1].left, "Material prices", "hovering it lists the prices")
+	check(lines[2] and lines[2].left:find("lowest asking price", 1, true), "and how they are taken")
+	check(lines[2] and lines[2].left:find("median", 1, true), "including the median")
+	local soul = byName[ns.MatName(SOUL)]
+	check(type(soul) == "string" and soul:find("lowest ask, ", 1, true), "each with how and when: " .. tostring(soul))
+	check(byName[ns.MatName(L_ASTRAL)] and byName[ns.MatName(L_ASTRAL)]:find("a third of a greater essence", 1, true),
+		"a lesser essence valued through the greater says so")
+	-- set by hand, and a recent median under today's price
+	ns.Slash("price " .. L_GLIM .. " 50s")
+	ns.sdb.mats[SOUL].hist = { 300, 310, 320 }
+	byName = hoverLines()
+	check(byName[ns.MatName(L_GLIM)] and byName[ns.MatName(L_GLIM)]:find("set by hand", 1, true), "a price set by hand says so")
+	soul = byName[ns.MatName(SOUL)]
+	check(type(soul) == "string" and soul:find("median of recent prices (lowest ask now " .. ns.Money(400) .. "), ", 1, true), "a median says so: " .. tostring(soul))
+	local notes = {}
+	for _, l in ipairs(ns.Breakdown(ns.B.row)) do notes[#notes + 1] = l[2] end
+	notes = table.concat(notes, "|")
+	check(notes:find("(median)", 1, true) and notes:find("(set by hand)", 1, true), "and so does the item's breakdown")
+	-- further into the market
+	ns.Slash("depth 10")
+	check(ns.LimitsText():find("materials: 10 units deep, ", 1, true), "depth shows on the top line")
+	local _, long = ns.MatBasis(STRANGE)
+	check(long:find("10 units deep", 1, true), "and with each price")
+	Mock.printed = {}
+	ns.Slash("mats")
+	local all = table.concat(Mock.printed, "\n")
+	check(all:find("set by hand", 1, true) and all:find("10 units deep", 1, true), "/des mats prints the same")
+end)
+
+scenario("the log: on by default, what the auction house answered, the newest kept", function()
+	world()
+	local ns = start()
+	eq(ns.db.debug, true, "on from the start")
+	check(logHas(ns, "== auction house opened"), "a visit starts a section")
+	check(logHas(ns, "DE Sniper " .. ns.version), "with the version")
+	check(logHas(ns, "client 1.60.1 build"), "and the client")
+	check(logHas(ns, "settings: depth 1, conservative on"), "and the settings")
+	Mock.auction(1001, 500)
+	scan(ns)
+	check(logHas(ns, "scan: all " .. #ns.MAT_ORDER .. " materials first"), "the order of the scan")
+	check(logHas(ns, ns.MatName(SOUL) .. ": commodity answer after 0.20 s, 1 listings, 50 units, cheapest 400x50 -> 400"),
+		"each material answer, with its cheapest listings and the price taken")
+	check(logHas(ns, "materials priced, reading listings"), "then the listings")
+	check(logHas(ns, "browse q2: "), "browse pages")
+	check(logHas(ns, "scan done in"), "the end of the scan")
+	check(logHas(ns, "live check Bandit Cloak: 1 of 1 results to buy, cheapest 500x1"), "the buyer's live check")
+	check(logHas(ns, "ready: Bandit Cloak at 500"), "what the buyer got ready")
+	press(ns)
+	check(logHas(ns, "buy: Bandit Cloak"), "the press")
+	check(logHas(ns, "bought: Bandit Cloak for 500"), "and the purchase")
+	Mock.fire("AUCTION_HOUSE_CLOSED")
+	check(logHas(ns, "== auction house closed"), "closing")
+	-- the newest lines are kept
+	local log = {}
+	for i = 1, 8000 do log[i] = "old " .. i end
+	ns.db.debugLog = log
+	ns.Debug("newest")
+	eq(#ns.db.debugLog, 6000, "trimmed to the newest 6000 lines")
+	eq(ns.db.debugLog[1], "old 2002", "the oldest went")
+	check(ns.db.debugLog[6000]:find("newest", 1, true), "the newest is last")
+	-- off: nothing is added
+	ns.Slash("debug off")
+	local n = #ns.db.debugLog
+	open(ns)
+	scan(ns)
+	eq(#ns.db.debugLog, n, "nothing added while off")
+	ns.Slash("debug on")
+	ns.Slash("debug clear")
+	eq(#ns.db.debugLog, 0, "emptied")
+	-- an install from before turns it on once; turning it off later is kept
+	world()
+	DESniperDB = { schema = 2, depth = 1 }
+	ns = Mock.load(ADDON_DIR)
+	eq(ns.db.debug, true, "turned on for an earlier install")
+	ns.db.debug = false
+	ns.InitDB()
+	eq(ns.db.debug, false, "your own choice is kept")
 end)
 
 scenario("presses are not lost to material re-pricing", function()

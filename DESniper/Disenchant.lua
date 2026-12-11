@@ -326,6 +326,14 @@ function D.Finish(c, out)
 	local des = db.des
 	des[#des + 1] = rec
 	while #des > DES_CAP do table.remove(des, 1) end
+	if ns.Debug then
+		local parts = {}
+		for mat, n in pairs(out or {}) do parts[#parts + 1] = (ns.MatName and ns.MatName(mat) or mat) .. " x" .. n end
+		table.sort(parts)
+		ns.Debug("disenchanted %s (%s): %s%s%s", tostring(it.name or it.id), tostring(it.ilvl or "?"),
+			(#parts > 0) and table.concat(parts, " ") or "nothing read", rec.salv and ", at the Salvager" or "",
+			rec.paid and (", bought for " .. rec.paid) or "")
+	end
 	D.lastRec = rec
 	if ns.Stats and ns.Stats.Invalidate then ns.Stats.Invalidate() end
 	D.Refresh()

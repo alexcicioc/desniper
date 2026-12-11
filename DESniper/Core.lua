@@ -10,7 +10,7 @@
 
 local ADDON, ns = ...
 
-ns.version = "0.9.1"
+ns.version = "0.10.0"
 
 local floor, min, max, abs = math.floor, math.min, math.max, math.abs
 
@@ -19,17 +19,29 @@ local function Print(msg)
 end
 ns.Print = Print
 
--- /des debug keeps a short trace of what was sent and what came back, in
--- the saved variables file, for troubleshooting.
+-- The log: what the addon asks the auction house, what comes back (how many
+-- listings, the cheapest few, how long it took, timeouts), and what it
+-- decides. Kept in the saved variables file (WTF/Account/<account>/
+-- SavedVariables/DESniper.lua, written on logout or /reload) so a session
+-- can be looked at afterwards. Prices in it are in copper. On unless
+-- /des debug off; the newest LOG_KEEP to LOG_MAX lines are kept.
+local LOG_MAX, LOG_KEEP = 8000, 6000
 local function Debug(fmt, ...)
 	local db = ns.db
 	if not db or not db.debug then return end
 	local ok, line = pcall(string.format, fmt, ...)
 	if not ok then line = tostring(fmt) end
-	db.debugLog = db.debugLog or {}
 	local log = db.debugLog
-	log[#log + 1] = string.format("%.1f %s", GetTime(), line)
-	while #log > 400 do table.remove(log, 1) end
+	if type(log) ~= "table" then
+		log = {}
+		db.debugLog = log
+	end
+	log[#log + 1] = (date and date("%H:%M:%S ") or string.format("%.1f ", GetTime())) .. line
+	if #log > LOG_MAX then
+		local keep = {}
+		for i = #log - LOG_KEEP + 1, #log do keep[#keep + 1] = log[i] end
+		db.debugLog = keep
+	end
 end
 ns.Debug = Debug
 
@@ -70,6 +82,7 @@ local defaults = {
 	minimap = true,        -- the button on the minimap
 	minimapAngle = 215,
 	tooltip = true,        -- what an item disenchants into, and for how much, on its tooltip
+	debug = true,          -- keep the log (/des debug)
 	qualities = { [2] = true, [3] = true, [4] = false },
 }
 
@@ -91,6 +104,11 @@ function ns.InitDB()
 	if (db.schema or 0) < 2 then
 		db.depth = 1
 		db.schema = 2
+	end
+	-- 0.10.0: the log is on by default (it was an off-by-default trace).
+	if db.schema < 3 then
+		db.debug = true
+		db.schema = 3
 	end
 	for k, v in pairs(defaults) do
 		if db[k] == nil then
@@ -247,6 +265,7 @@ local function StoreMatPrice(id, price)
 	m.price = price
 	m.t = time()
 	m.checked = time()
+	m.misses, m.missAt, m.missWhy, m.unlisted = nil, nil, nil, nil
 	m.hist = m.hist or {}
 	-- One history sample per half hour, twelve kept.
 	if not m.histAt or (time() - m.histAt) >= 1800 then
@@ -257,11 +276,66 @@ local function StoreMatPrice(id, price)
 end
 ns.StoreMatPrice = StoreMatPrice
 
--- A material was looked up just now, whether or not anything was listed.
-local function MatChecked(id)
+-- A lookup that brought no price: no answer in time ("timeout"), or an
+-- answer with nothing listed ("empty"). A material never priced gets one
+-- short try, and that counts as looked up. One that had a price is surely
+-- still listed, so a miss is more likely a lost or partial answer than an
+-- empty market: it does not count as looked up (its old price stays due, so
+-- nothing is bought on it) and it is asked again after MISS_PAUSE seconds.
+-- Only MISS_LIMIT empty answers in a row make it "not listed now": then the
+-- last price stays and counts as checked. Timeouts never do.
+local MISS_PAUSE, MISS_LIMIT = 20, 3
+local function MatMissed(id, why)
 	local mats = ns.sdb.mats
-	mats[id] = mats[id] or {}
-	mats[id].checked = time()
+	local m = mats[id] or {}
+	mats[id] = m
+	if not m.price then
+		m.checked = time()
+		return
+	end
+	m.misses = (m.misses or 0) + 1
+	if why == "empty" and (m.unlisted or m.misses >= MISS_LIMIT) then
+		-- not listed now (once it is, each empty answer confirms it)
+		m.checked, m.unlisted = time(), true
+		m.misses, m.missAt, m.missWhy = nil, nil, nil
+	else
+		m.missAt, m.missWhy = time(), why
+	end
+end
+
+-- How a material's price was taken, in words: a short form for the value
+-- breakdown (nil when it is simply the fresh lowest ask), and a long one
+-- with its age for the material prices tooltip.
+function ns.MatBasis(id)
+	local m = ns.sdb.mats[id]
+	if not (m and (m.price or m.manual)) then
+		return "no price", (m and m.checked) and "not listed, no price yet" or "no price yet: open the auction house"
+	end
+	if m.manual then return "set by hand", "set by hand (/des price)" end
+	local used, cur, med = ns.RawMatPrice(id)
+	local depth = ns.db.depth or 1
+	local ask = (depth <= 1) and "lowest ask" or (depth .. " units deep")
+	local now = time()
+	local seen = ns.Ago(now - (m.t or now)) .. " ago"
+	local short, long
+	if m.unlisted then
+		short, long = "not listed now", "not listed now; price from " .. seen
+	elseif med and cur and used < cur then
+		short, long = "median", "median of recent prices (" .. ask .. " now " .. ns.Money(cur) .. "), " .. seen
+	else
+		short, long = nil, ask .. ", " .. seen
+	end
+	if m.misses and m.missAt then
+		local n = m.misses
+		if m.missWhy == "empty" then
+			short = short or "none listed"
+			long = long .. " - none listed in the last " .. ((n == 1) and "answer" or (n .. " answers")) .. ", asking again"
+		else
+			short = short or "no answer"
+			long = long .. " - no answer to the last " .. ((n == 1) and "lookup" or (n .. " lookups")) .. ", asking again"
+		end
+	end
+	return short, long
 end
 
 -- Drops under 1% are long shots (one Nexus Crystal in 200 blues). They are
@@ -585,7 +659,8 @@ function Q.Pump()
 		if Now() - r.sentAt <= (r.timeout or 8) then return end
 		Q.active = nil
 		ns.timing.timeouts = ns.timing.timeouts + 1
-		Debug("timeout %s (try %d)", tostring(r.kind), r.tries or 0)
+		Debug("timeout: %s %s, no answer in %.1f s (try %d of %d)", tostring(r.kind), tostring(r.label or ""),
+			Now() - r.sentAt, r.tries or 0, r.maxTries or 1)
 		if (r.tries or 0) < (r.maxTries or 1) then
 			Q.Push(r, true)
 		elseif r.onFail then
@@ -626,7 +701,8 @@ function Q.Pump()
 	r.tries = (r.tries or 0) + 1
 	r.sentAt = Now()
 	Q.active = r
-	Debug("send %s %s", tostring(r.kind), tostring(r.label or ""))
+	-- answers are logged with what they brought; only retries are worth a line here
+	if r.tries > 1 then Debug("again: %s %s (try %d)", tostring(r.kind), tostring(r.label or ""), r.tries) end
 	Q.sending = true -- so the query hooks know this one is ours
 	local ok, err = pcall(r.send)
 	Q.sending = false
@@ -641,8 +717,9 @@ function Q.OnEvent(event, ...)
 	local r = Q.active
 	if r and r.match(event, ...) then
 		Q.active = nil
-		NoteAnswer(r.kind, Now() - (r.sentAt or Now()))
-		Debug("answer %s <- %s", tostring(r.kind), event)
+		local secs = Now() - (r.sentAt or Now())
+		NoteAnswer(r.kind, secs)
+		Q.lastSecs = secs
 		r.onDone(event, ...)
 		Q.Pump()
 		return true
@@ -1178,12 +1255,18 @@ local function FinishScan()
 	end
 	ns.Prune()
 	ns.SortRows()
+	local buyable = 0
 	for i = 1, #S.rows do
 		local r = S.rows[i]
+		if r.alive then buyable = buyable + 1 end
 		if r.alive and kind == "full" and not r.counted then
 			r.counted = true
 			ns.HotTouch(r, 1)
 		end
+	end
+	if kind == "full" then
+		Debug("scan done in %.1f s: %d pages, %d rows, %d under the limits", now - (S.lastScan or now),
+			S.pagesTotal or 0, #S.rows, buyable)
 	end
 	ns.Refresh()
 	AfterPage()
@@ -1197,7 +1280,9 @@ local function StepDone(scanId)
 		if S.matsLeft == 0 then
 			ns.sdb.matsAt = time()
 			S.matsFresh = true
+			S.visitMats = true -- this visit's materials are priced: later scans read listings first
 			S.phase = "browse"
+			Debug("materials priced, reading listings")
 			S.ceiling, S.maxCeiling = {}, nil -- computed from the fresh prices
 		end
 	end
@@ -1230,6 +1315,34 @@ local function ReadItemOffers(key)
 	return offers
 end
 
+-- What a material lookup brought: the price is stored (or the miss noted),
+-- and the answer goes in the log as it came: commodity or item results, how
+-- many listings and units, the cheapest few as price x quantity.
+local function OnMatAnswer(id, event, a1)
+	local commodity = (event == "COMMODITY_SEARCH_RESULTS_UPDATED")
+	local offers = commodity and ReadCommodity(id) or ReadItemOffers(a1)
+	local price = DepthPrice(offers, ns.db.depth) -- sorts them, cheapest first
+	local m = ns.sdb.mats[id]
+	local was = m and m.price
+	if price then StoreMatPrice(id, price) else MatMissed(id, "empty") end
+	if ns.db.debug then
+		local units, shown = 0, {}
+		for i = 1, #offers do units = units + (offers[i].qty or 0) end
+		for i = 1, min(#offers, 4) do shown[#shown + 1] = offers[i].price .. "x" .. offers[i].qty end
+		Debug("mat %d %s: %s answer after %.2f s, %d listings, %d units, cheapest %s -> %s (was %s)",
+			id, ns.MatName(id), commodity and "commodity" or "item", Q.lastSecs or 0, #offers, units,
+			(#shown > 0) and table.concat(shown, " ") or "-", tostring(price or "no price"), tostring(was or "-"))
+	end
+end
+
+local function OnMatFail(id, err)
+	MatMissed(id, (err == "timeout") and "timeout" or "error")
+	local m = ns.sdb.mats[id]
+	Debug("mat %d %s: %s, %s", id, ns.MatName(id), tostring(err), (m and m.price)
+		and string.format("its price of %d stays due (miss %d)", m.price, m.misses or 0)
+		or "never priced: taken as not listed")
+end
+
 local function MatRequest(id, scanId)
 	-- A material that had a price before is surely listed: wait longer and
 	-- try twice. One never seen gets a single short try.
@@ -1246,19 +1359,12 @@ local function MatRequest(id, scanId)
 		end,
 		onDone = function(event, a1)
 			if scanId ~= S.scanId then return end
-			local offers
-			if event == "COMMODITY_SEARCH_RESULTS_UPDATED" then
-				offers = ReadCommodity(id)
-			else
-				offers = ReadItemOffers(a1)
-			end
-			MatChecked(id)
-			StoreMatPrice(id, DepthPrice(offers, ns.db.depth))
+			OnMatAnswer(id, event, a1)
 			StepDone(scanId)
 		end,
-		onFail = function()
-			MatChecked(id)
-			StepDone(scanId) -- nothing listed: the last known price stays
+		onFail = function(err)
+			OnMatFail(id, err)
+			StepDone(scanId)
 		end,
 	}
 end
@@ -1322,13 +1428,16 @@ function ns.MatsNeededCached()
 end
 
 -- Of these materials, the ones last looked up `maxAge` seconds ago or more.
-function ns.StaleMats(ids, maxAge)
+-- `forRefresh`: without the ones that missed under MISS_PAUSE ago (asked
+-- again after a pause, so one that never answers cannot hog the queue).
+function ns.StaleMats(ids, maxAge, forRefresh)
 	local out, now = {}, time()
 	for i = 1, #ids do
 		local m = ns.sdb.mats[ids[i]]
 		if not (m and m.manual) then
 			local at = (m and (m.checked or m.t)) or 0
-			if now - at >= maxAge then out[#out + 1] = ids[i] end
+			local paused = forRefresh and m and m.missAt and (now - m.missAt) < MISS_PAUSE
+			if now - at >= maxAge and not paused then out[#out + 1] = ids[i] end
 		end
 	end
 	return out
@@ -1380,7 +1489,7 @@ ns.MatsLead = MatsLead
 
 function ns.EnsureMats(row)
 	if not row or not ns.ahOpen then return end
-	local stale = ns.StaleMats(ns.MatsNeeded({ row }), MatsLead())
+	local stale = ns.StaleMats(ns.MatsNeeded({ row }), MatsLead(), true)
 	if #stale > 0 then ns.PrioritizeMats(stale) end
 end
 
@@ -1415,8 +1524,11 @@ local function MatPassStep(pass)
 end
 
 MatRefreshRequest = function(id, pass)
+	-- One try: a miss is asked again after MISS_PAUSE (MatsTick), and a
+	-- known material gets longer, as a late answer is lost.
+	local known = ns.sdb.mats[id] and ns.sdb.mats[id].price
 	return {
-		kind = "mat", urgent = true, label = id, timeout = 4, maxTries = 1,
+		kind = "mat", urgent = true, label = id, timeout = known and 6 or 3, maxTries = 1,
 		send = function()
 			C_AuctionHouse.SendSearchQuery(C_AuctionHouse.MakeItemKey(id), {}, false)
 		end,
@@ -1426,18 +1538,11 @@ MatRefreshRequest = function(id, pass)
 			return false
 		end,
 		onDone = function(event, a1)
-			local offers
-			if event == "COMMODITY_SEARCH_RESULTS_UPDATED" then
-				offers = ReadCommodity(id)
-			else
-				offers = ReadItemOffers(a1)
-			end
-			MatChecked(id)
-			StoreMatPrice(id, DepthPrice(offers, ns.db.depth))
+			OnMatAnswer(id, event, a1)
 			MatPassStep(pass)
 		end,
-		onFail = function()
-			MatChecked(id)
+		onFail = function(err)
+			OnMatFail(id, err)
 			MatPassStep(pass)
 		end,
 	}
@@ -1449,6 +1554,7 @@ function ns.StartMats(ids)
 	if #ids == 0 then return false end
 	MatPass.id = MatPass.id + 1
 	MatPass.left = #ids
+	Debug("re-pricing %d materials: %s", #ids, table.concat(ids, " "))
 	for i = #ids, 1, -1 do
 		Q.Push(MatRefreshRequest(ids[i], MatPass.id), true)
 	end
@@ -1469,8 +1575,8 @@ local function MatsTick()
 	-- Before they are due (with 2 minutes: after 90 s), and only what is
 	-- due, the READY item's materials first: a press never has to wait.
 	local lead = MatsLead()
-	local first = B.row and ns.StaleMats(ns.MatsNeeded({ B.row }), lead) or {}
-	local rest = ns.StaleMats(ns.MatsNeededCached(), lead)
+	local first = B.row and ns.StaleMats(ns.MatsNeeded({ B.row }), lead, true) or {}
+	local rest = ns.StaleMats(ns.MatsNeededCached(), lead, true)
 	if #first == 0 and #rest == 0 then return end
 	local ids, seen = {}, {}
 	for _, list in ipairs({ first, rest }) do
@@ -1492,6 +1598,7 @@ local BrowseMore
 local function AfterBrowse(quality, scanId, batch, failed, fromFull)
 	if scanId ~= S.scanId then return end
 	if failed or not batch then
+		Debug("browse q%d: %s", quality, failed and "browse failure" or "no results")
 		StepDone(scanId) -- not read to the end: its rows are not dropped
 		return
 	end
@@ -1515,6 +1622,8 @@ local function AfterBrowse(quality, scanId, batch, failed, fromFull)
 	-- would pay, there is nothing further down worth reading.
 	local complete = C_AuctionHouse.HasFullBrowseResults() or n == 0
 		or (highest ~= nil and highest > S.ceiling[quality])
+	Debug("browse q%d: %d results (%d so far) after %.2f s, highest %s, ceiling %.0f%s", quality, n,
+		S.browseCount[quality], Q.lastSecs or 0, tostring(highest or "-"), S.ceiling[quality] or 0, complete and ", done" or "")
 	AfterPage()
 	if complete or S.pages > 200 then
 		if complete then S.done[quality] = true end
@@ -1812,8 +1921,12 @@ local function KeysRequest(list, scanId)
 			if scanId ~= S.scanId then return end
 			if event ~= "AUCTION_HOUSE_BROWSE_FAILURE" then
 				S.keySearchWorked = true
-				ApplyKeyResults(list, C_AuctionHouse.GetBrowseResults() or {})
+				local results = C_AuctionHouse.GetBrowseResults() or {}
+				Debug("quick check: %d items asked, %d results after %.2f s", #list, #results, Q.lastSecs or 0)
+				ApplyKeyResults(list, results)
 				AfterPage()
+			else
+				Debug("quick check: browse failure")
 			end
 			StepDone(scanId)
 		end,
@@ -1888,17 +2001,6 @@ local function AutoTick()
 end
 ns.AutoTick = AutoTick
 
--- Whether the materials were looked up before (on this realm, any time):
--- then their kept prices can value a first look at the listings.
-function ns.HaveMatPrices()
-	local n = 0
-	for i = 1, #ns.MAT_ORDER do
-		local m = ns.sdb.mats[ns.MAT_ORDER[i]]
-		if m and (m.price or m.manual or m.checked) then n = n + 1 end
-	end
-	return n * 2 >= #ns.MAT_ORDER
-end
-
 function ns.StartScan(forceMats, auto)
 	if not ns.ahOpen then
 		Print("Open the auction house first.")
@@ -1927,12 +2029,12 @@ function ns.StartScan(forceMats, auto)
 	S.lastScan = Now()
 	S.steps = 0
 
-	-- Listings are read first, valued on the material prices kept from
-	-- before; the materials the items found depend on are looked up right
-	-- after, and nothing is bought on prices older than the re-pricing
-	-- interval. All materials are priced first only without stored prices
-	-- (first use) or when asked for (Shift-click Scan).
-	if forceMats or not ns.HaveMatPrices() then
+	-- Every value rests on material prices, so the first scan of each visit
+	-- to the auction house prices all of them before reading any listing:
+	-- nothing is listed, let alone bought, on prices from an earlier visit.
+	-- Later scans read listings first, and the materials behind the list are
+	-- kept fresh in between (MatsTick). Shift-click Scan prices them all again.
+	if forceMats or not S.visitMats then
 		S.phase = "mats"
 		S.matsLeft = #ns.MAT_ORDER
 		for i = 1, #ns.MAT_ORDER do
@@ -1942,6 +2044,8 @@ function ns.StartScan(forceMats, auto)
 	else
 		S.phase = "browse"
 	end
+	Debug("scan%s: %s first", auto and " (auto)" or "",
+		(S.phase == "mats") and ("all " .. #ns.MAT_ORDER .. " materials") or "listings")
 
 	for quality = 2, 4 do
 		if ns.db.qualities[quality] then
@@ -2015,6 +2119,17 @@ local function ReadListings(row)
 	end)
 	row.listings = list
 	row.verifiedAt = Now()
+	if ns.db.debug then
+		-- logged when what it found changed since the last look at this item
+		local shown = {}
+		for i = 1, min(#list, 3) do shown[#shown + 1] = list[i].price .. "x" .. list[i].qty end
+		local sig = #list .. "/" .. n .. "/" .. table.concat(shown, " ")
+		if sig ~= row.liveSig then
+			row.liveSig = sig
+			Debug("live check %s: %d of %d results to buy, cheapest %s, list said %s, after %.2f s", ns.RowName(row), #list, n,
+				(#shown > 0) and table.concat(shown, " ") or "-", tostring(row.listPrice or "-"), Q.lastSecs or 0)
+		end
+	end
 	local browse = row.listPrice
 	if browse and browse > 0 and (not list[1] or list[1].price > browse) then
 		S.live[row.ks] = { browse = browse, cheap = list[1] and list[1].price or false, t = Now() }
@@ -2171,6 +2286,13 @@ function B.Arm(row)
 	end
 	B.state, B.listing, row.status = "ARMED", L, "ready"
 	B.armedAt = Now()
+	-- logged when the item, listing or value changes, not on every re-check
+	local sig = string.format("%s/%s/%d/%.0f", tostring(row.ks), tostring(L.id), L.price, row.value or 0)
+	if sig ~= B.readySig then
+		B.readySig = sig
+		Debug("ready: %s at %d, value %.0f, most %.0f, materials %d s old", ns.RowName(row), L.price, row.value or 0,
+			row.maxPrice or 0, ns.MatsAge(ns.MatsNeeded({ row })))
+	end
 	CountHit(row)
 	Announce()
 	ns.EnsureMats(row) -- due soon: looked up now, not when you press
@@ -2231,7 +2353,20 @@ function B.Press()
 		local stale = ns.StaleMats(ns.MatsNeeded({ row }), ns.db.matSecs or 120)
 		if #stale > 0 then
 			ns.PrioritizeMats(stale)
-			ns.Notice("Re-pricing this item's materials first - one moment.", 3)
+			local names, missed = {}, false
+			for i = 1, #stale do
+				local m = ns.sdb.mats[stale[i]]
+				if m and m.misses then missed = true end
+				names[#names + 1] = ns.MatName(stale[i])
+			end
+			local list = table.concat(names, ", ")
+			Debug("press: %s not fresh, asking again%s", list, missed and " (no price in the last answers)" or "")
+			if missed then
+				ns.Notice("No fresh price for " .. list .. ": the auction house gave none in its last answers. "
+					.. "Not buying on the old price - asking again.", 5)
+			else
+				ns.Notice("Re-pricing this item's materials first - one moment.", 3)
+			end
 			return
 		end
 		ns.Reprice(row) -- limits or material prices may have changed since arming
@@ -2246,7 +2381,8 @@ function B.Press()
 		end
 		B.state = "BUYING"
 		B.sentAt = Now()
-		Debug("buy auction %s for %s (limit %s)", tostring(L.id), tostring(L.price), tostring(row.maxPrice))
+		Debug("buy: %s auction %s for %d (value %.0f, most %.0f)", ns.RowName(row), tostring(L.id), L.price,
+			row.value or 0, row.maxPrice or 0)
 		local ok, err = pcall(C_AuctionHouse.PlaceBid, L.id, L.price)
 		if not ok then
 			B.state = "ARMED"
@@ -2285,7 +2421,7 @@ function B.OnPurchased(auctionID)
 	if B.state ~= "BUYING" then return end
 	local row, L = B.row, B.listing
 	if not row or not L then return end
-	Debug("bought auction %s", tostring(auctionID))
+	Debug("bought: %s for %d (auction %s)", ns.RowName(row), L.price, tostring(auctionID))
 
 	S.session.count = S.session.count + 1
 	S.session.spent = S.session.spent + L.price
@@ -2505,10 +2641,48 @@ function ns.LimitsText()
 		local age = ns.MatsAge(ids)
 		local text = (age < 60) and (age .. " s") or (floor(age / 60) .. " min")
 		local late = age > 3 * (db.matSecs or 120)
-		t = t .. ", materials priced " .. (late and "|cffff6060" or "") .. text .. " ago" .. (late and "|r" or "")
+		-- short: the line is cut off, not wrapped; hovering it explains
+		local depth = db.depth or 1
+		t = t .. ((depth <= 1) and ", materials: lowest ask, " or (", materials: " .. depth .. " units deep, "))
+			.. (late and "|cffff6060" or "") .. text .. " ago" .. (late and "|r" or "")
 	end
 	if db.maxItemPrice > 0 then t = t .. ", cap " .. ns.Money(db.maxItemPrice) end
 	return t
+end
+
+-- For the tooltip of that line: how material prices are taken, then each
+-- material behind the list (every priced one when nothing is listed) as
+-- { name, price and how it was taken, colour of the right side }.
+function ns.MatLines()
+	local db = ns.db
+	local depth = db.depth or 1
+	local rule = (depth <= 1) and "Each material is worth its lowest asking price on the auction house"
+		or ("Each material is worth the price " .. depth .. " units into its market")
+	if db.conservative then rule = rule .. ", or its median over the last hours when that is lower (/des conservative)" end
+	rule = rule .. ". The values in the list take the " .. (db.cut or 5) .. "% cut off these. Every visit to the auction house prices them all first, "
+		.. "then the ones behind the list again every " .. (db.matSecs or 120) .. " s; nothing is bought on older ones."
+	local ids = ns.MatsNeededCached()
+	if #ids == 0 then
+		ids = {}
+		for i = 1, #ns.MAT_ORDER do
+			local m = ns.sdb.mats[ns.MAT_ORDER[i]]
+			if m and (m.price or m.manual) then ids[#ids + 1] = ns.MAT_ORDER[i] end
+		end
+	end
+	local rows, now = {}, time()
+	for i = 1, #ids do
+		local id = ids[i]
+		local p, own = ns.MatPrice(id), ns.RawMatPrice(id)
+		local _, long = ns.MatBasis(id)
+		if p and (not own or p > own + 0.5) then
+			long = ns.LESSER_TO_GREATER[id] and "a third of a greater essence" or "three lesser essences"
+		end
+		local m = ns.sdb.mats[id]
+		local due = not (m and m.manual) and (now - ((m and (m.checked or m.t)) or 0)) >= (db.matSecs or 120)
+		rows[#rows + 1] = { ns.MatName(id), (p and ns.Money(p) or "no price") .. "  " .. long,
+			(due or (m and m.misses)) and "ffff9020" or "ffffffff" }
+	end
+	return rule, rows
 end
 
 -- The material prices kept with a purchase: "  [Large Brilliant Shard 2g 59s]".
@@ -2573,6 +2747,10 @@ function ns.Breakdown(row)
 		if p and (not own or p > own + 0.5) then
 			-- valued through the other form of the essence, not its own listings
 			right = right .. (ns.LESSER_TO_GREATER[d.mat] and " (1/3 greater)" or " (3x lesser)")
+		elseif p then
+			-- anything but a fresh lowest ask says so: median, by hand, no answer
+			local basis = ns.MatBasis(d.mat)
+			if basis then right = right .. " (" .. basis .. ")" end
 		end
 		if not ns.Counts(d) then right = "long shot, not counted" end
 		if ns.SalvagerFactor(row.quality, d) > 1 then
@@ -2615,18 +2793,15 @@ local function PrintMats()
 		(ns.db.depth or 1) <= 1 and "at the lowest asking price" or (ns.db.depth .. " units into the market")))
 	for i = 1, #ns.MAT_ORDER do
 		local id = ns.MAT_ORDER[i]
-		local used, cur, med, manual = ns.RawMatPrice(id)
+		local used, cur, med = ns.RawMatPrice(id)
+		local _, how = ns.MatBasis(id)
 		if used or cur then
 			local eff = ns.MatPrice(id)
-			local m = ns.sdb.mats[id]
-			local age = time() - ((m and (m.checked or m.t)) or 0)
-			local line = string.format("  %s: %s / %s / %s, %s ago", ns.MatName(id), ns.Money(used), ns.Money(cur), med and ns.Money(med) or "-",
-				(age < 60) and (age .. " s") or (floor(age / 60) .. " min"))
-			if manual then line = line .. " (manual)" end
+			local line = string.format("  %s: %s / %s / %s - %s", ns.MatName(id), ns.Money(used), ns.Money(cur), med and ns.Money(med) or "-", how)
 			if eff and used and eff > used + 0.5 then line = line .. " -> " .. ns.Money(eff) .. " via essence conversion" end
 			print(line)
 		else
-			print("  " .. ns.MatName(id) .. ": no price yet")
+			print("  " .. ns.MatName(id) .. ": " .. how)
 		end
 	end
 end
@@ -2656,13 +2831,13 @@ local function PrintHelp()
 	print("  /des stats - profit statistics from what your disenchants really gave (/des stats chat for a summary)")
 	print("  /des quality green||blue||epic on||off      /des sort profit||roi")
 	print("  /des key F - bind the buy key while the window is open (/des key none)")
-	print("  /des mats - material prices      /des price <item link or id> 12s||clear")
+	print("  /des mats - material prices and how each was taken      /des price <item link or id> 12s||clear")
 	print("  /des ignore <item link or id>, /des unignore <...>      /des stats")
 	print("  /des log - what was paid for the last 15 purchases (/des log 50 for more)")
 	print("  /des bulk 5 - ask before buying an item with this many copies under the limit (0 = off)")
 	print("  /des near on||off - also list, greyed, items under their value but over your limit")
 	print("  /des forget - forget the prices you paid, accepted or skipped this hour")
-	print("  /des debug - record a trace for troubleshooting (/des debug dump)")
+	print("  /des debug on||off - the log of what the auction house answers, kept in SavedVariables/DESniper.lua (/des debug dump, clear)")
 end
 
 local function PrintSettings()
@@ -2907,15 +3082,26 @@ function ns.Slash(msg)
 			end
 			Print("Item " .. id .. ((cmd == "ignore") and " will be ignored." or " is no longer ignored. Scan again to see it."))
 		end
-	elseif cmd == "debug" then
-		if string.lower(rest) == "dump" then
-			local log = db.debugLog or {}
-			Print("last trace lines:")
+	elseif cmd == "debug" or cmd == "trace" then
+		local arg = string.lower(rest or "")
+		local log = db.debugLog or {}
+		if arg == "dump" then
+			Print("the last lines of the log:")
 			for i = max(#log - 29, 1), #log do print("  " .. log[i]) end
+		elseif arg == "clear" then
+			db.debugLog = {}
+			Print("Log emptied.")
 		else
-			db.debug = not db.debug
-			if db.debug then db.debugLog = {} end
-			Print("Trace " .. OnOff(db.debug) .. ". /des debug dump shows it; it is also saved in SavedVariables/DESniper.lua.")
+			if arg == "on" then
+				db.debug = true
+			elseif arg == "off" then
+				db.debug = false
+			else
+				db.debug = not db.debug
+			end
+			Print("Log " .. OnOff(db.debug) .. " (" .. #log .. " lines). " .. (db.debug
+				and "What DE Sniper asks the auction house and what comes back is kept in WTF/Account/<account>/SavedVariables/DESniper.lua, written when you log out or /reload. /des debug dump shows the last lines, /des debug clear empties it."
+				or "/des debug on starts it again."))
 		end
 		return
 	elseif cmd == "forget" then
@@ -3050,17 +3236,46 @@ end
 -- Events
 ----------------------------------------------------------------------
 
+-- The log's first lines for a visit: the client, this version, and the
+-- settings everything after depends on.
+local function LogSession()
+	local db = ns.db
+	if not db.debug then return end
+	local client = "?"
+	if GetBuildInfo then
+		local v, b, d, toc = GetBuildInfo()
+		client = string.format("%s build %s (%s, interface %s)", tostring(v), tostring(b), tostring(d), tostring(toc))
+	end
+	Debug("== auction house opened %s - DE Sniper %s, client %s", date and date("%Y-%m-%d") or "?", ns.version, client)
+	local q = {}
+	for quality = 2, 4 do
+		if db.qualities[quality] then q[#q + 1] = tostring(quality) end
+	end
+	Debug("settings: depth %d, conservative %s, convert %s, cut %d%%, materials every %d s, auto %s (quick %d s, full %d s), "
+		.. "margin %d%%, min profit %d, cap %d, reserve %d, jump %d%% (%s), bulk %d, confirm %s, qualities %s, long shots %s, Salvager %s",
+		db.depth or 1, OnOff(db.conservative), OnOff(db.convert), db.cut or 5, db.matSecs or 120,
+		OnOff(db.auto), db.autoSecs or 0, db.fullSecs or 0, db.minMargin or 0, db.minProfit or 0,
+		db.maxItemPrice or 0, db.reserve or 0, db.jumpPct or 0, tostring(db.jumpAction), db.bulk or 0,
+		tostring(db.confirm), table.concat(q, " "), OnOff(db.longshots),
+		db.salvager and ((db.salvagerPct or 0) .. "%") or "off")
+end
+
 function ns.OnEvent(event, a1, a2)
 	if event == "AUCTION_HOUSE_SHOW" then
 		ns.ahOpen = true
 		ns.openedAt = Now()
 		ns.MatPass.left = 0
+		S.visitMats = nil -- the first scan prices every material first
 		B.Reset()
+		B.readySig = nil
+		LogSession()
 		if ns.UI and ns.UI.OnAuctionHouse then ns.UI.OnAuctionHouse(true) end
 		ns.Refresh()
 		return
 	elseif event == "AUCTION_HOUSE_CLOSED" then
+		Debug("== auction house closed")
 		ns.ahOpen = false
+		S.visitMats = nil
 		Q.Clear()
 		Q.active = nil
 		S.scanning, S.seen, S.done, S.used, S.recheck, S.announce = false, nil, nil, nil, nil, false
@@ -3078,6 +3293,7 @@ function ns.OnEvent(event, a1, a2)
 	if event == "AUCTION_HOUSE_PURCHASE_COMPLETED" then
 		B.OnPurchased(a1)
 	elseif event == "AUCTION_HOUSE_SHOW_ERROR" then
+		Debug("auction house error %s (buyer %s)", tostring(a1), tostring(B.state))
 		B.OnError(a1)
 	elseif event == "GET_ITEM_INFO_RECEIVED" or event == "ITEM_DATA_LOAD_RESULT" then
 		OnItemInfo(a1, a2)
@@ -3087,6 +3303,8 @@ function ns.OnEvent(event, a1, a2)
 	elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
 		Q.Pump()
 	elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
+		local r = Q.active
+		Debug("throttle: the client dropped %s %s, sending it again", tostring(r and r.kind), tostring(r and r.label or ""))
 		Q.OnDropped()
 	else
 		Q.OnEvent(event, a1, a2)

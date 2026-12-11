@@ -1,4 +1,4 @@
-DE Sniper 0.9.1 - for WoW Forever (client 1.60.1)
+DE Sniper 0.10.0 - for WoW Forever (client 1.60.1)
 
 Finds auction house gear that is worth more disenchanted than it costs, and
 buys it one key press at a time, inside the margin you set.
@@ -80,6 +80,8 @@ THE LIST
                        Accept buys that one listing anyway.
   Right-click a row    always ignore that item (/des unignore <id> to undo)
   Hover                materials, chances, value, margin, and why not bought
+  Hover the top line   every material price behind the values, and how it
+                       was taken (see MATERIAL PRICES)
 
 LATEST PURCHASES
   Under the list: the last purchases, newest first, with the time, what you
@@ -277,11 +279,23 @@ MATERIAL PRICES
     armed if its are due - so a press does not have to wait for them. Buy
     only waits if they could not be looked up in time. When new prices mean
     an item no longer passes, it drops off by itself.
-  * When you open the auction house the listings are read first, valued on
-    the prices kept from your last visit, and the materials the items found
-    depend on are looked up straight after. Only on first use (or with
-    Shift-click on Scan) are all materials priced before anything is read.
-  * The window's top line shows how old the prices are.
+  * Each time you open the auction house, the first scan prices every
+    material before it reads a single listing (the status line counts them
+    down), so nothing is listed, let alone bought, on prices from an
+    earlier visit. Later scans read the listings first and keep the
+    materials behind them fresh. Shift-click on Scan prices them all again.
+  * A lookup the auction house does not answer, or answers with nothing
+    listed, is not a fresh price. That material is asked for again after
+    20 seconds, and Buy does not buy on its old price in the meantime: it
+    says which material it is waiting for. After three empty answers in a
+    row a material counts as "not listed now" and keeps its last price.
+  * The window's top line says how the prices are taken ("materials: lowest
+    ask") and how old they are, in red when well past due. Hover it for
+    every material behind the list: its price and how it was taken - the
+    lowest ask and when, the median (with today's lowest ask), set by hand,
+    through the other essence, not listed now, or no answer from the
+    auction house. Hovering a row of the list notes the same next to each
+    of its materials that is not simply today's lowest ask.
   * With "conservative" on (default) a sudden rise is ignored: the lower of
     today's price and the recent median is used.
   * Drops under 1% chance are not counted (/des longshots on to count them).
@@ -290,7 +304,7 @@ MATERIAL PRICES
   * Three lesser essences count as one greater (/des convert off to disable).
   * A material with no price counts as zero; affected values show a "?".
 
-  /des mats                       the prices in use and how old each is
+  /des mats                       the prices in use, how each was taken and when
   /des price <material> 12s       fix a price by hand (... clear to undo)
   /des cut 5                      AH cut on what you sell
 
@@ -311,7 +325,22 @@ OTHER COMMANDS
   /des log             what was paid for each of the last 15 purchases,
                        with the change on the one before (/des log 50)
   /des panel on|off    the latest purchases under the list
-  /des debug           record a trace (saved in WTF/.../SavedVariables/DESniper.lua)
+  /des debug on|off    the log (see THE LOG)
+
+THE LOG
+  DE Sniper keeps a log of what it asks the auction house and what comes
+  back: how long each answer took, timeouts, how many listings and units
+  each material has and its cheapest few (prices in copper), the pages a
+  scan reads, what the buyer gets ready and buys, and what each disenchant
+  gave. It shows how this auction house really behaves, and why a price
+  was what it was. It is on by default and keeps the newest 6,000 to 8,000
+  lines (several hours of play).
+  The game writes it into WTF/Account/<your account>/SavedVariables/
+  DESniper.lua when you log out or /reload: send that file along with a
+  question or a problem report.
+  /des debug on|off    keep the log or not
+  /des debug dump      its last 30 lines in chat
+  /des debug clear     empty it
 
 GOOD TO KNOW
   * Disenchanting is random. The value shown is the long-run average, so a

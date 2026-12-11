@@ -167,6 +167,7 @@ function PlaySound(id) Mock.sounds = Mock.sounds + 1 end
 SOUNDKIT = { READY_CHECK = 8960 }
 function IsShiftKeyDown() return false end
 function GetRealmName() return "TestRealm" end
+function GetBuildInfo() return "1.60.1", "71346", "Nov 20 2026", 16001 end
 function UnitFactionGroup() return "Alliance" end
 
 local function fire(event, ...)
