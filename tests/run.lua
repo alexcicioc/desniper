@@ -32,6 +32,7 @@ end
 
 -- Material ids used below.
 local SOUL, G_ASTRAL, L_ASTRAL, L_GLIM, STRANGE, S_GLIM, S_GLOW = 11083, 11082, 10998, 11084, 10940, 10978, 11138
+local G_MAGIC = 10939
 
 local function world()
 	Mock.reset()
@@ -44,6 +45,7 @@ local function world()
 	c[SOUL] = { { 400, 50 } }
 	c[G_ASTRAL] = { { 1500, 20 } }
 	c[L_ASTRAL] = { { 450, 30 } }
+	c[G_MAGIC] = { { 500, 30 } } -- what the sword's essence is worth: what Lesser Astral Essence was
 	c[L_GLIM] = { { 4000, 12 } }
 	c[STRANGE] = { { 300, 100 } }
 	c[S_GLIM] = { { 2500, 15 } }
@@ -618,9 +620,9 @@ scenario("status text in every state", function()
 	check(ns.StatusText():find("READY"), "ready")
 	check(#ns.Breakdown(ns.B.row) >= 4, "breakdown lines")
 	local sawConversion = false
-	local sword = { quality = 2, kind = "weapon", ilvl = 22 }
-	ns.Reprice(sword)
-	for _, line in ipairs(ns.Breakdown(sword)) do
+	local gauntlets = { quality = 2, kind = "armor", ilvl = 22 } -- Lesser Astral Essence, a third of a greater
+	ns.Reprice(gauntlets)
+	for _, line in ipairs(ns.Breakdown(gauntlets)) do
 		if line[2]:find("1/3 greater", 1, true) then sawConversion = true end
 	end
 	check(sawConversion, "breakdown says when an essence is valued through its other form")
@@ -2591,7 +2593,7 @@ end
 
 -- The world's material prices, without a scan (`skip`: ids left unpriced).
 local function priced(ns, skip)
-	local p = { [SOUL] = 400, [G_ASTRAL] = 1500, [L_ASTRAL] = 450, [L_GLIM] = 4000, [STRANGE] = 300, [S_GLIM] = 2500, [S_GLOW] = 6000 }
+	local p = { [SOUL] = 400, [G_ASTRAL] = 1500, [L_ASTRAL] = 450, [G_MAGIC] = 500, [L_GLIM] = 4000, [STRANGE] = 300, [S_GLIM] = 2500, [S_GLOW] = 6000 }
 	for id, price in pairs(p) do
 		if not (skip and skip[id]) then ns.StoreMatPrice(id, price) end
 	end
@@ -2627,13 +2629,18 @@ scenario("item tooltips: what an item disenchants into, at the sniper's prices",
 	eq(b[5][2], ns.PlainMoney(ns.Value(2, "armor", 28)), "the same value the sniper uses")
 	eq(#b, 5, "nothing more")
 
-	-- a weapon: leans to essence, and a lesser is worth a third of a greater
+	-- a weapon: leans to essence, Greater Magic Essence at item level 21-30
 	b = hover(1002) -- Rusty Sword: green weapon, item level 22
 	eq(b and b[1][2], "4-6x 15% 3s", "dust on a weapon")
-	eq(b and b[2][1], "Lesser Astral Essence", "essence on a weapon")
-	eq(b and b[2][2], "1-2x 75% 5s", "valued as a third of a greater")
+	eq(b and b[2][1], "Greater Magic Essence", "essence on a weapon")
+	eq(b and b[2][2], "1-2x 75% 5s", "three times in four")
 	eq(b and b[3][2], "1x 10% 25s", "shard on a weapon")
 	eq(b and b[5][2], "9s 85c", "weapon value")
+	-- armor of that level: Lesser Astral Essence, worth a third of a greater
+	Mock.item(1015, { name = "Rusty Gauntlets", classID = 4, quality = 2, ilvl = 22, equipLoc = "INVTYPE_HAND" })
+	b = hover(1015)
+	eq(b and b[2][1], "Lesser Astral Essence", "essence on armor")
+	eq(b and b[2][2], "1-2x 15% 5s", "valued as a third of a greater")
 
 	-- a blue: one shard
 	b = hover(1003) -- Knight's Breastplate: blue, item level 33
@@ -3059,9 +3066,8 @@ scenario("which hours of the day materials sell for most", function()
 	ns.Sell.Show()
 end)
 
-scenario("green weapons of item level 26-30 give Greater Magic Essence on Forever", function()
+scenario("green weapons of item level 21-30 give Greater Magic Essence, armor the Astral ones", function()
 	world()
-	local G_MAGIC = 10939
 	Mock.AH.commodities[G_MAGIC] = { { 600, 40 } }
 	local ns = start()
 	scan(ns)
@@ -3076,8 +3082,20 @@ scenario("green weapons of item level 26-30 give Greater Magic Essence on Foreve
 	eq(e[G_ASTRAL], nil, "and no Greater Astral Essence")
 	-- 20% x 1.5 Soul Dust at 400, 75% x 1.5 at 600, 5% of a shard at 4000, less the 5% cut
 	eq((ns.Value(2, "weapon", 27)), 945, "valued on Greater Magic Essence")
-	eq(ns.Bracket(2, "weapon", 22).drops[2].mat, L_ASTRAL, "weapons of 21-25 are unchanged")
-	eq(ns.Bracket(2, "weapon", 31).drops[2].mat, 11134, "and so are those of 31-35")
+	-- 21-25 the same way, in place of Lesser Astral Essence
+	local w2, a2 = ns.Bracket(2, "weapon", 23), ns.Bracket(2, "armor", 23)
+	eq(w2.drops[2].mat, G_MAGIC, "weapons of 21-25 give Greater Magic Essence too")
+	eq(w2.drops[2].chance, 0.75, "three times in four")
+	eq(w2.drops[1].mat, STRANGE, "their dust is still Strange Dust")
+	eq(w2.drops[3].mat, S_GLIM, "and their shard a Small Glimmering Shard")
+	eq(a2.drops[2].mat, L_ASTRAL, "armor of 21-25 still gives Lesser Astral Essence")
+	for _, lvl in ipairs({ 21, 25 }) do
+		eq(ns.Bracket(2, "weapon", lvl).drops[2].mat, G_MAGIC, "weapons of item level " .. lvl)
+	end
+	-- 15% x 5 Strange Dust at 300, 75% x 1.5 at 600, 10% of a shard at 2500, less the 5% cut
+	eq((ns.Value(2, "weapon", 23)), 1092, "valued on Greater Magic Essence")
+	eq(ns.Bracket(2, "weapon", 20).drops[2].mat, G_MAGIC, "weapons of 16-20 as before")
+	eq(ns.Bracket(2, "weapon", 31).drops[2].mat, 11134, "and those of 31-35: Lesser Mystic Essence")
 end)
 
 scenario("a material lookup with no answer is asked again at once, and given up on after 2 s", function()

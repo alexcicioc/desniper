@@ -1,4 +1,4 @@
-DE Sniper 0.15.0 - for WoW Forever (client 1.60.1)
+DE Sniper 0.15.1 - for WoW Forever (client 1.60.1)
 
 Finds auction house gear that is worth more disenchanted than it costs, and
 buys it one key press at a time, inside the margin you set.
@@ -240,9 +240,11 @@ STATISTICS
   addon values items with. A few dozen disenchants are mostly luck; over
   hundreds, a kind or a material that stays far off means the table is
   wrong for WoW Forever. That is how green weapons of item level 26-30 were
-  found to give Greater Magic Essence here, not Greater Astral Essence as in
-  Classic: they are valued that way now. Under the summary: the same by kind
-  of item and by material.
+  found to give Greater Magic Essence, not Greater Astral Essence. Classic
+  players saw the same in 2019, for weapons of item level 21-25 too (Greater
+  Magic, not Lesser Astral): green weapons of 21-30 are valued with Greater
+  Magic Essence now. Under the summary: the same by kind of item and by
+  material.
   Worth is the lowest AH price after the 5% cut. Deposits and the undercut
   you may need to sell are not counted, and prices are as old as your last
   visit to the auction house (the bottom line says how old).

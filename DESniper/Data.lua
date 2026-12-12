@@ -85,13 +85,15 @@ end
 --        ilvl      dust             qty   essence      qty   shard            armor d/e/s        weapon d/e/s
 AddGreen(1, 15,    M.STRANGE_DUST,  1, 2, M.L_MAGIC,   1, 2, nil,             { .80, .20 },      { .20, .80 })
 AddGreen(16, 20,   M.STRANGE_DUST,  2, 3, M.G_MAGIC,   1, 2, M.S_GLIMMERING,  { .75, .20, .05 }, { .20, .75, .05 })
-AddGreen(21, 25,   M.STRANGE_DUST,  4, 6, M.L_ASTRAL,  1, 2, M.S_GLIMMERING,  { .75, .15, .10 }, { .15, .75, .10 })
-AddGreen(26, 30,   M.SOUL_DUST,     1, 2, M.G_ASTRAL,  1, 2, M.L_GLIMMERING,  { .75, .20, .05 }, { .20, .75, .05 },
-	-- Forever, not Classic: weapons here give Greater Magic Essence. 16 wands
-	-- and bows of item level 26-27 disenchanted in December 2026 gave it 14
-	-- times and Greater Astral Essence never (their dust and shards were of
-	-- this bracket). Melee weapons were not seen yet.
-	M.G_MAGIC)
+-- Weapons of item level 21-30 give Greater Magic Essence, not the Astral
+-- essence armor of their level gives: Classic's own quirk (reported on its
+-- forums in 2019 for required level 16-25, armor unaffected), kept on
+-- Forever. Here 16 wands and bows of item level 26-27 gave it 14 times and
+-- Greater Astral Essence never (their dust and shards were of their
+-- bracket), December 2026. 21-25 rests on those reports alone, and no melee
+-- weapon of either bracket was disenchanted yet.
+AddGreen(21, 25,   M.STRANGE_DUST,  4, 6, M.L_ASTRAL,  1, 2, M.S_GLIMMERING,  { .75, .15, .10 }, { .15, .75, .10 }, M.G_MAGIC)
+AddGreen(26, 30,   M.SOUL_DUST,     1, 2, M.G_ASTRAL,  1, 2, M.L_GLIMMERING,  { .75, .20, .05 }, { .20, .75, .05 }, M.G_MAGIC)
 AddGreen(31, 35,   M.SOUL_DUST,     2, 5, M.L_MYSTIC,  1, 2, M.S_GLOWING,     { .75, .20, .05 }, { .20, .75, .05 })
 AddGreen(36, 40,   M.VISION_DUST,   1, 2, M.G_MYSTIC,  1, 2, M.L_GLOWING,     { .75, .20, .05 }, { .20, .75, .05 })
 AddGreen(41, 45,   M.VISION_DUST,   2, 5, M.L_NETHER,  1, 2, M.S_RADIANT,     { .75, .20, .05 }, { .20, .75, .05 })

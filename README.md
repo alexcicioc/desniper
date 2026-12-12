@@ -26,9 +26,9 @@ and keeps track of what that really earned.
   disenchant.
 - **Statistics**: real profit from what the disenchants gave against what
   was paid, per kind of item and per material, and a measured Arcane
-  Salvager bonus. The disenchant tables are Classic's, corrected where
-  Forever's results differ (green weapons of item level 26-30 give Greater
-  Magic Essence).
+  Salvager bonus. The disenchant tables are Classic's, corrected where real
+  results differ from the usual tables (green weapons of item level 21-30
+  give Greater Magic Essence, not Astral).
 - **When to sell**: what you bought and have not disenchanted, its
   materials' lowest asks then and now, an alert at the auction house when
   they are up, and which hours of the day your materials sell for most. In
