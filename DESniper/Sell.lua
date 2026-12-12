@@ -373,7 +373,7 @@ function Sell.Compare(held)
 					byId[d.mat] = m
 					list[#list + 1] = m
 				end
-				local units = d.chance * d.avg * ns.SalvagerFactor(e.q, d)
+				local units = d.chance * d.avg * ns.SalvagerFactor(e.q, d, nil, e.kind)
 				m.units = m.units + units
 				local p = snap[d.mat]
 				if p then

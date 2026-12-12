@@ -10,7 +10,7 @@
 
 local ADDON, ns = ...
 
-ns.version = "0.15.1"
+ns.version = "0.16.0"
 
 local floor, min, max, abs = math.floor, math.min, math.max, math.abs
 
@@ -512,19 +512,90 @@ function ns.OutText(out, short)
 	return (#parts > 0) and table.concat(parts, ", ") or "nothing"
 end
 
--- What an Arcane Salvager adds to a drop, as a factor on its average.
--- Measured from 398 disenchants of green items at one (December 2026): a
--- stack of dust or essence can come one larger than the table's largest
--- (Strange Dust 2-3 becomes 2-4, Soul Dust 1-2 becomes 1-3), each size about
--- as often as the others and never two larger, so half a unit more on
--- average: a third more on a 1-2 stack, a fifth on 2-3, a tenth on 4-6. For
--- green armor (350 of them) that counts +22% where +21% came. Every shard
--- came alone, from greens and blues alike: blue and epic items gain
--- nothing. `at`: count it whatever the setting says.
-ns.SALVAGER_EXTRA = 0.5
-function ns.SalvagerFactor(quality, drop, at)
+-- What an Arcane Salvager adds to a green item's dust and essence: a stack
+-- can come one larger than the table's largest (Soul Dust 1-2 becomes 1-3),
+-- never two larger, which counts as `extra` units more on average for each
+-- stack (0.5 would be every size as often: a third more on a 1-2 stack, a
+-- tenth on 4-6). Every shard comes alone, from greens and blues alike: blue
+-- and epic items gain nothing. How much more is measured, armor and weapons
+-- apart: from the player's own disenchants at one once there are
+-- SALVAGER_ENOUGH green items of that kind, before that from the author's.
+ns.SALVAGER_DEFAULT = {
+	-- the author's disenchants at one, December 2026: 626 green armor came
+	-- 21% over the table (0.43 a stack, give or take 0.05); 49 green weapons
+	-- only 9% (0.14, give or take 0.15: 32 of them one kind of wand), their
+	-- essence mostly single
+	armor = 0.43,
+	weapon = 0.14,
+}
+ns.SALVAGER_ENOUGH = 100
+
+-- The player's disenchants of green items at a Salvager, by kind: how many,
+-- the dust and essence that came (got), what the table expects (exp), and
+-- how many stacks of it the table expects (stacks: what `extra` adds to).
+-- Kept until a disenchant is recorded.
+local salvCache
+function ns.SalvagerMeasured()
+	local des = (ns.db and ns.db.des) or {}
+	local last = des[#des]
+	local len, lastT = #des, last and last.t
+	if salvCache and salvCache.len == len and salvCache.lastT == lastT then return salvCache end
+	local m = { len = len, lastT = lastT }
+	for kind in pairs(ns.SALVAGER_DEFAULT) do m[kind] = { n = 0, got = 0, exp = 0, stacks = 0 } end
+	for i = 1, #des do
+		local d = des[i]
+		local k = d.salv and d.q == 2 and m[d.kind]
+		local b = k and ns.Bracket(2, d.kind, d.ilvl)
+		if b then
+			local got, exp, stacks = 0, 0, 0
+			for j = 1, #b.drops do
+				local dr = b.drops[j]
+				if dr.max > dr.min then
+					got = got + ((d.out or {})[dr.mat] or 0)
+					exp = exp + dr.chance * dr.avg
+					stacks = stacks + dr.chance
+				end
+			end
+			if exp > 0 then
+				k.n, k.got, k.exp, k.stacks = k.n + 1, k.got + got, k.exp + exp, k.stacks + stacks
+			end
+		end
+	end
+	salvCache = m
+	return m
+end
+
+function ns.SalvagerInvalidate() salvCache = nil end
+
+-- Units more per stack for a kind of green item at a Salvager, and whose
+-- figure it is: "yours" (with how many disenchants) or "default".
+function ns.SalvagerExtra(kind)
+	if not ns.SALVAGER_DEFAULT[kind] then kind = "armor" end
+	local k = ns.SalvagerMeasured()[kind]
+	if k.n >= ns.SALVAGER_ENOUGH and k.stacks > 0 then
+		-- never less than nothing, never more than one larger every time
+		return max(0, min(1, (k.got - k.exp) / k.stacks)), "yours", k.n
+	end
+	return ns.SALVAGER_DEFAULT[kind], "default", k.n
+end
+
+-- The figures counted now, as a sentence for chat and tooltips.
+function ns.SalvagerNow()
+	local parts = {}
+	for _, kind in ipairs({ "armor", "weapon" }) do
+		local x, whose, n = ns.SalvagerExtra(kind)
+		parts[#parts + 1] = string.format("%s +%.2f a stack (%s)", (kind == "armor") and "armor" or "weapons", x,
+			(whose == "yours") and string.format("yours, from %d disenchants", n)
+			or string.format("the author's: %d of yours so far, yours from %d", n, ns.SALVAGER_ENOUGH))
+	end
+	return "Counted now: " .. table.concat(parts, ", ") .. "."
+end
+
+-- What an Arcane Salvager adds to a drop, as a factor on its average. `at`:
+-- count it whatever the setting says.
+function ns.SalvagerFactor(quality, drop, at, kind)
 	if not (at or ns.db.salvager) or quality ~= 2 or drop.max <= drop.min then return 1 end
-	return (drop.avg + ns.SALVAGER_EXTRA) / drop.avg
+	return (drop.avg + (ns.SalvagerExtra(kind))) / drop.avg
 end
 
 -- Returns: net value (after the AH cut), gross value, bracket, missing-price flag.
@@ -539,7 +610,7 @@ function ns.Value(quality, kind, ilvl, how)
 		if ns.Counts(d) then
 			local p = ns.MatPrice(d.mat)
 			if p then
-				local f = (how == true) and 1 or ns.SalvagerFactor(quality, d, how == "salvager")
+				local f = (how == true) and 1 or ns.SalvagerFactor(quality, d, how == "salvager", kind)
 				gross = gross + d.chance * d.avg * p * f
 			else
 				missing = true -- unknown price counts as zero
@@ -3155,7 +3226,7 @@ function ns.Breakdown(row)
 			if basis then right = right .. " (" .. basis .. ")" end
 		end
 		if not ns.Counts(d) then right = "long shot, not counted" end
-		if ns.SalvagerFactor(row.quality, d, true) > 1 then
+		if ns.SalvagerFactor(row.quality, d, true, row.kind) > 1 then
 			qty = qty .. string.format(" (%d-%d at a Salvager)", d.min, d.max + 1)
 		end
 		lines[#lines + 1] = {
@@ -3400,8 +3471,9 @@ function ns.Slash(msg)
 		end
 		ns.ApplyLimits()
 		if db.salvager then
-			Print("Buying as if you disenchant at an Arcane Salvager: each stack of dust or essence from a green item one larger at most, as your disenchants there showed. Blue and epic items gain nothing.")
-			if n then Print("There is no % to set any more: the bonus comes from what your disenchants gave (/des stats).") end
+			Print(string.format("Buying as if you disenchant at an Arcane Salvager: each stack of dust or essence from a green item counts a little larger, by what disenchants there gave: armor and weapons apart, your own once you have %d of a kind, the author's before that (/des stats says which). Blue and epic items gain nothing.", ns.SALVAGER_ENOUGH))
+			Print(ns.SalvagerNow())
+			if n then Print("There is no % to set any more: the bonus comes from what disenchants there gave (/des stats).") end
 		else
 			Print("Buying as if you disenchant anywhere. The Salvager column still shows what each item makes at one.")
 		end

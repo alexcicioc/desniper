@@ -14,7 +14,9 @@ and keeps track of what that really earned.
   row to skip an item for now or ignore it permanently (and a window to undo
   either), the latest purchases. A Salvager column shows each item's profit
   when disenchanted at an Arcane Salvager, which adds to the dust and
-  essence of green items only (measured: each stack can come one larger).
+  essence of green items only: each stack can come one larger, by how much
+  on average measured for armor and weapons apart, and by your own
+  disenchants there once you have 100 of a kind.
 - **Auto refresh**: quick checks of everything on the list, background full
   scans whose pages update the list as they arrive, material prices
   refreshed before they go stale, and a line showing how fast the auction

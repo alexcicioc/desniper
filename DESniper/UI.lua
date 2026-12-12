@@ -20,7 +20,7 @@ local COLS = {
 	{ id = "value",  x = 308, w = 72,  justify = "RIGHT", title = "DE value" },
 	{ id = "profit", x = 384, w = 66,  justify = "RIGHT", title = "Profit" },
 	{ id = "salv",   x = 454, w = 66,  justify = "RIGHT", title = "Salvager",
-		tip = "The profit when you disenchant it at an Arcane Salvager. It adds to the dust and essence of green items - each stack can come one larger - and nothing to shards, so blue and epic items make the same as without it (grey). Light blue: more than without it. With Arcane Salvager ticked, buying goes by this and Profit shows the same." },
+		tip = "The profit when you disenchant it at an Arcane Salvager. It adds to the dust and essence of green items - each stack can come one larger, counted as disenchants there gave: armor and weapons apart, your own once you have " .. ns.SALVAGER_ENOUGH .. " of a kind, the author's before that - and nothing to shards, so blue and epic items make the same as without it (grey). Light blue: more than without it. With Arcane Salvager ticked, buying goes by this and Profit shows the same." },
 	{ id = "pct",    x = 524, w = 40,  justify = "RIGHT", title = "%" },
 	{ id = "change", x = 568, w = 60,  justify = "RIGHT", title = "Change",
 		tip = "Price against the last one you paid for an item of the same kind (same disenchant results) within the hour. Pale yellow: up under 1%, orange: up 1-5%, red: up 5% or more, green: cheaper." },
@@ -540,7 +540,8 @@ local function Build()
 	end)
 	local function SalvTip(self)
 		SimpleTooltip(self, "Arcane Salvager",
-			"Tick it to buy as if you disenchant at an Arcane Salvager: each stack of dust or essence from a green item counts one larger at most, as your disenchants there showed. Blue and epic items gain nothing: their shards come one at a time.",
+			"Tick it to buy as if you disenchant at an Arcane Salvager: each stack of dust or essence from a green item counts a little larger, by what disenchants there gave: armor and weapons apart, your own once you have " .. ns.SALVAGER_ENOUGH .. " of a kind, the author's before that. Blue and epic items gain nothing: their shards come one at a time.",
+			ns.SalvagerNow(),
 			"The Salvager column shows that profit either way. While ticked, buying goes by it, and items that pass only because of it say Salv. in blue.")
 	end
 	frame.salv:SetScript("OnEnter", SalvTip)

@@ -1,4 +1,4 @@
-DE Sniper 0.15.1 - for WoW Forever (client 1.60.1)
+DE Sniper 0.16.0 - for WoW Forever (client 1.60.1)
 
 Finds auction house gear that is worth more disenchanted than it costs, and
 buys it one key press at a time, inside the margin you set.
@@ -136,13 +136,18 @@ LATEST PURCHASES
   /des panel) hides it. /des log prints more of it in chat.
 
 ARCANE SALVAGER
-  Not every item gains from it. Measured from 398 disenchants of green
-  items at a Salvager (December 2026):
+  Not every item gains from it. From disenchants of green items at a
+  Salvager:
   * A stack of dust or essence can come one larger than without it, never
     two: Strange Dust 2-3 becomes 2-4, Soul Dust 1-2 becomes 1-3, Strange
-    Dust 4-6 becomes 4-7. Every size comes about as often as the others,
-    so it adds half a unit on average - a third more on a 1-2 stack, a
-    fifth on 2-3, a tenth on 4-6.
+    Dust 4-6 becomes 4-7. How much that adds on average is measured, armor
+    and weapons apart: 0.43 of a unit on each stack from armor (+29% on a
+    1-2 stack, +9% on 4-6) and 0.14 on each stack from a weapon (+9% on
+    1-2): weapons' essence mostly comes single.
+  * Those are the starting figures, from the author's disenchants. Once you
+    have disenchanted 100 green armor items at a Salvager, armor counts by
+    what yours gave instead; weapons the same, from their own 100. The
+    statistics say which figure each goes by (see STATISTICS).
   * Shards never gain: every shard came alone, from greens and blues alike.
     Blue items (one shard, or a Nexus Crystal now and then) and epics make
     the same with or without it.
@@ -159,12 +164,11 @@ ARCANE SALVAGER
   /des salvager warn on|off - the warning when its buff ends (see
   DISENCHANT WINDOW)
 
-  How far to trust it: green armor (350 disenchants) gained +21% where
-  +22% is counted. Green weapons were almost all two wands (48), which
-  gained only +8% where +30% is counted - too few to tell whether weapons
-  gain less. The statistics keep this comparison up to date (see
-  STATISTICS); disenchanting green weapons and epics at a Salvager is what
-  would settle them.
+  How far to trust it: the armor figure comes from 626 disenchants
+  (December 2026) and is good to about 0.05 of a unit. The weapon one comes
+  from 49, 32 of them one kind of wand, and is good only to about 0.15.
+  Disenchanting green weapons at a Salvager is what would settle it: from
+  your 100th, yours counts.
 
 DISENCHANT WINDOW (replaces Disenchantry)
   Open it with the Disenchant button or /des de. It lists what in your bags
@@ -233,9 +237,10 @@ STATISTICS
   * Other disenchants: items not bought with DE Sniper.
   * Arcane Salvager: the dust and essence of green items disenchanted at a
     Salvager against the tables' average (vs avg), next to what the addon
-    counts for it (one more per stack at most), for armor and weapons
-    apart once there are 30. Close together means the Salvager column is
-    fair; far apart over hundreds means the rule is wrong for those items.
+    counts for it, armor and weapons apart, with whose figure each is
+    counted by: the starting one, or yours once you have 100 of that kind.
+    While it is the starting one, close together means the Salvager column
+    is fair for you.
   vs avg says whether your disenchants gave more or less than the tables the
   addon values items with. A few dozen disenchants are mostly luck; over
   hundreds, a kind or a material that stays far off means the table is

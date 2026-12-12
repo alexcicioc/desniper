@@ -124,7 +124,7 @@ function St.Compute(period)
 						if dr.max > dr.min then
 							got = got + ((d.out or {})[dr.mat] or 0)
 							exp = exp + dr.chance * dr.avg
-							counted = counted + dr.chance * dr.avg * ns.SalvagerFactor(2, dr, true)
+							counted = counted + dr.chance * dr.avg * ns.SalvagerFactor(2, dr, true, d.kind)
 						end
 					end
 					if exp > 0 then
@@ -220,17 +220,19 @@ function St.SalvagerText(r)
 		Signed(Pct(y.got - y.exp, y.exp)), y.n, Signed(Pct(y.counted - y.exp, y.exp)))
 	if y.n < SALV_ENOUGH then
 		t = t .. string.format(" (too few to tell yet: from %d on)", SALV_ENOUGH)
-	else
-		local kinds = {}
-		for _, k in ipairs({ "armor", "weapon" }) do
-			local a = r.salv[k]
-			if a.n > 0 then
-				kinds[#kinds + 1] = string.format("%s %s in %d%s", (k == "armor") and "armor" or "weapons", vs(a), a.n,
-					(a.n < SALV_ENOUGH) and ", too few to tell" or "")
-			end
-		end
-		if #kinds > 1 then t = t .. " (" .. table.concat(kinds, ", ") .. ")" end
 	end
+	-- armor and weapons apart, and whose figure each is counted by
+	local kinds = {}
+	for _, k in ipairs({ "armor", "weapon" }) do
+		local a = r.salv[k]
+		if a.n > 0 then
+			local _, whose = ns.SalvagerExtra(k)
+			kinds[#kinds + 1] = string.format("%s %s in %d%s: %s", (k == "armor") and "armor" or "weapons", vs(a), a.n,
+				(a.n < SALV_ENOUGH) and ", too few to tell" or "",
+				(whose == "yours") and "your own figure" or string.format("the author's figure until you have %d", ns.SALVAGER_ENOUGH))
+		end
+	end
+	if #kinds > 0 then t = t .. " (" .. table.concat(kinds, "; ") .. ")" end
 	if n.n > 0 then
 		t = t .. string.format("; without it %s in %d", Signed(Pct(n.got - n.exp, n.exp)), n.n)
 	end
@@ -288,8 +290,8 @@ function St.Rows(r)
 		end
 		local text = St.SalvagerText(r)
 		row.tip = text:sub(1, 1):upper() .. text:sub(2) .. ". "
-			.. "The addon counts each stack one larger at most at a Salvager, and nothing more for shards: "
-			.. "the closer what came is to what is counted, the fairer the Salvager column."
+			.. string.format("The Salvager column counts each stack of dust and essence a little larger, armor and weapons apart: "
+			.. "by what your own disenchants there gave once you have %d of a kind, before that by the author's. Shards gain nothing.", ns.SALVAGER_ENOUGH)
 		rows[#rows + 1] = row
 	end
 	return rows

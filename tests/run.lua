@@ -1508,8 +1508,9 @@ scenario("arcane salvager", function()
 	eq(ns.B.row and ns.B.row.id, 1003, "only the blue passes without it")
 	eq((ns.Value(2, "armor", 28)), 1045, "green value without it")
 	-- what the Salvager adds: each dust and essence stack one larger at most,
-	-- so half a unit more of each on average (after the 5% cut)
-	local extra = 0.95 * (0.75 * 0.5 * ns.MatPrice(11083) + 0.20 * 0.5 * ns.MatPrice(11082))
+	-- by the default's units a stack for armor (after the 5% cut)
+	local A = ns.SALVAGER_DEFAULT.armor
+	local extra = 0.95 * (0.75 * A * ns.MatPrice(11083) + 0.20 * A * ns.MatPrice(11082))
 	local salvValue = (ns.Value(2, "armor", 28, "salvager"))
 	check(math.abs(salvValue - 1045 - extra) <= 1, "with it, whatever the setting: " .. salvValue .. " = 1045 + " .. extra)
 	DESniperFrame.salv:Click()
@@ -1974,15 +1975,17 @@ scenario("statistics from real disenchants", function()
 	eq(r2.salv.yes.n, 30, "thirty with the Salvager")
 	local salvLine
 	for _, l in ipairs(ns.Stats.Lines(r2)) do if l:find("Arcane Salvager", 1, true) then salvLine = l end end
-	check(salvLine and salvLine:find("came +40% over the table's average in 30 disenchants, against +33% counted", 1, true),
+	-- counted: 1.425 units a disenchant plus 0.95 stacks at the default 0.43 for armor
+	check(salvLine and salvLine:find("came +40% over the table's average in 30 disenchants, against +29% counted", 1, true),
 		"what came against what is counted: " .. tostring(salvLine))
+	check(salvLine:find("(armor +40% against +29% in 30: the author's figure until you have 100)", 1, true), "whose figure armor is counted by")
 	check(salvLine:find("; without it +35% in 13", 1, true), "and without it")
 	local rows2 = ns.Stats.Rows(r2)
 	eq(#rows2, 6, "every line at once: bought, disenchanted, day's prices, waiting, other, Salvager")
 	eq(rows2[5].label, "Other disenchants", "the records without a purchase")
 	eq(rows2[6].label, "Arcane Salvager", "the Salvager last")
 	eq(rows2[6].n, 30, "thirty at it")
-	eq(rows2[6].note, "+33% counted", "what the addon counts, next to what came")
+	eq(rows2[6].note, "+29% counted", "what the addon counts, next to what came")
 	check(rows2[6].tip and rows2[6].tip:find("^Dust and essence from greens at it came %+40%%"), "the tooltip: " .. tostring(rows2[6].tip))
 	ns.db.statsPeriod = "all"
 	ns.Stats.Invalidate()
@@ -3952,7 +3955,7 @@ scenario("the Salvager column: the profit at an Arcane Salvager next to Profit",
 	eq(green.value, green.plainValue, "/des salvager off: plain again at once")
 end)
 
-scenario("the Salvager adds half a unit to each dust and essence stack of a green", function()
+scenario("the Salvager adds the same units to each dust and essence stack of a green, armor and weapons apart", function()
 	world()
 	local ns = start()
 	-- every material at 100, no essence conversion: the value is the expected number of units
@@ -3963,11 +3966,22 @@ scenario("the Salvager adds half a unit to each dust and essence stack of a gree
 		return gross / 100
 	end
 	local function near(a, b) return math.abs(a - b) < 0.011 end
+	local A, W = ns.SALVAGER_DEFAULT.armor, ns.SALVAGER_DEFAULT.weapon
 	-- armor 16-20: Strange Dust 2-3 (75%), Greater Magic Essence 1-2 (20%), shard (5%)
 	check(near(units(2, "armor", 18, true), 0.75 * 2.5 + 0.20 * 1.5 + 0.05), "plain: " .. units(2, "armor", 18, true))
-	check(near(units(2, "armor", 18, "salvager"), 0.75 * 3.0 + 0.20 * 2.0 + 0.05), "2-3 counts as 2-4, 1-2 as 1-3")
-	-- armor 21-25: Strange Dust 4-6, a tenth more
-	check(near(units(2, "armor", 23, "salvager") - units(2, "armor", 23, true), 0.75 * 0.5 + 0.15 * 0.5), "half a unit on 4-6 too")
+	check(near(units(2, "armor", 18, "salvager"), 0.75 * (2.5 + A) + 0.20 * (1.5 + A) + 0.05), "each stack the default's units larger")
+	-- armor 21-25: Strange Dust 4-6, the same units: a smaller share of a bigger stack
+	check(near(units(2, "armor", 23, "salvager") - units(2, "armor", 23, true), 0.75 * A + 0.15 * A), "the same units on 4-6")
+	-- weapons by their own figure: Strange Dust 2-3 (20%), Greater Magic Essence 1-2 (75%)
+	check(near(units(2, "weapon", 18, "salvager") - units(2, "weapon", 18, true), 0.20 * W + 0.75 * W), "weapons by theirs")
+	check(W < A, "which is less than armor's")
+	-- the When to sell window counts a held weapon's materials the same way
+	ns.db.salvager = true
+	local c = ns.Sell.Compare({ { q = 2, kind = "weapon", ilvl = 18, ask = {} } })
+	local ess
+	for _, m in ipairs(c.mats) do if m.id == G_MAGIC then ess = m end end
+	check(ess and math.abs(ess.units - 0.75 * (1.5 + W)) < 1e-9, "a held weapon's essence by weapons' figure: " .. tostring(ess and ess.units))
+	ns.db.salvager = false
 	-- blues and epics: shards only, unchanged
 	eq(units(3, "armor", 33, "salvager"), units(3, "armor", 33, true), "a blue: the same")
 	eq(units(4, "armor", 50, "salvager"), units(4, "armor", 50, true), "an epic: the same")
@@ -3975,6 +3989,75 @@ scenario("the Salvager adds half a unit to each dust and essence stack of a gree
 	check(near(units(2, "armor", 18), units(2, "armor", 18, true)), "unticked: plain")
 	ns.db.salvager = true
 	check(near(units(2, "armor", 18), units(2, "armor", 18, "salvager")), "ticked: with it")
+end)
+
+scenario("the Salvager's bonus: the default until you have 100 greens of a kind there, then your own", function()
+	world()
+	local ns = start()
+	ns.db.convert = false
+	for _, id in ipairs(ns.MAT_ORDER) do ns.sdb.mats[id] = { price = 100, t = time(), med = 100 } end
+	local function gain(kind) -- units more at a Salvager for item level 28
+		local _, plain = ns.Value(2, kind, 28, true)
+		local _, salv = ns.Value(2, kind, 28, "salvager")
+		return (salv - plain) / 100
+	end
+	local function near(a, b) return math.abs(a - b) < 1e-6 end
+	local function about(a, b) return math.abs(a - b) < 0.011 end -- values are whole copper
+	local A, W = ns.SALVAGER_DEFAULT.armor, ns.SALVAGER_DEFAULT.weapon
+	-- what is counted, in the checkbox's tooltip and in chat
+	DESniperFrame.salv:GetScript("OnEnter")(DESniperFrame.salv)
+	local said = false
+	for _, l in ipairs(GameTooltip._lines) do
+		if l.left == string.format("Counted now: armor +%.2f a stack (the author's: 0 of yours so far, yours from 100), weapons +%.2f a stack (the author's: 0 of yours so far, yours from 100).", A, W) then said = true end
+	end
+	check(said, "the checkbox says what is counted now and whose it is")
+	local x, whose, n = ns.SalvagerExtra("armor")
+	eq(x, A, "nothing disenchanted yet: the default for armor")
+	eq(whose, "default", "said to be the default")
+	eq(n, 0, "none of yours")
+	eq((ns.SalvagerExtra("weapon")), W, "and for weapons")
+	check(about(gain("armor"), 0.95 * A), "values count the default: " .. gain("armor"))
+	local function add(count, kind, out, salv, q)
+		for _ = 1, count do
+			ns.db.des[#ns.db.des + 1] = { t = time(), id = 1001, q = q or 2, kind = kind, ilvl = 28, out = out, sc = ns.scope, salv = salv }
+		end
+	end
+	-- green armor of item level 28: Soul Dust 1-2 (75%), Greater Astral Essence 1-2 (20%),
+	-- 1.425 units a disenchant by the table over 0.95 stacks; 2 Soul Dust every time
+	add(99, "armor", { [SOUL] = 2 }, true)
+	eq(select(2, ns.SalvagerExtra("armor")), "default", "99 of yours: still the default")
+	add(1, "armor", { [SOUL] = 2 }, true)
+	x, whose, n = ns.SalvagerExtra("armor")
+	eq(whose, "yours", "the hundredth: your own")
+	eq(n, 100, "from a hundred")
+	check(near(x, (2 - 1.425) / 0.95), "what yours gave: " .. x)
+	check(about(gain("armor"), 0.95 * x), "values count yours: " .. gain("armor"))
+	eq((ns.SalvagerExtra("weapon")), W, "weapons keep the default until they have their own hundred")
+	-- what is not counted: away from a Salvager, blue items
+	add(150, "armor", { [SOUL] = 1 }, nil)
+	add(150, "armor", { [L_GLIM] = 1 }, true, 3)
+	x, _, n = ns.SalvagerExtra("armor")
+	eq(n, 100, "only greens at a Salvager count")
+	check(near(x, (2 - 1.425) / 0.95), "unchanged")
+	-- a kind that came under the table counts nothing more, never less
+	add(100, "weapon", { [L_GLIM] = 1 }, true)
+	x, whose = ns.SalvagerExtra("weapon")
+	eq(whose, "yours", "a hundred weapons: their own")
+	eq(x, 0, "shards only: nothing more")
+	check(about(gain("weapon"), 0), "so a weapon is worth the same at a Salvager")
+	Mock.printed = {}
+	ns.Slash("salvager on")
+	said = false
+	for _, l in ipairs(Mock.printed) do
+		if l:find(string.format("Counted now: armor +%.2f a stack (yours, from 100 disenchants), weapons +0.00 a stack (yours, from 100 disenchants).", (2 - 1.425) / 0.95), 1, true) then said = true end
+	end
+	check(said, "/des salvager on says yours are counted now")
+	ns.Slash("salvager off")
+	-- the statistics say whose figure each kind goes by
+	ns.Stats.Invalidate()
+	local text = ns.Stats.SalvagerText(ns.Stats.Compute("all"))
+	check(text:find("armor +40% against +40% in 100: your own figure", 1, true), "armor by yours: " .. text)
+	check(text:find("weapons -100% against +0% in 100: your own figure", 1, true), "weapons by theirs")
 end)
 
 scenario("the Arcane Salvager's buff, Boosted Disenchanting, ticks the box by itself", function()

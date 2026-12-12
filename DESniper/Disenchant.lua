@@ -455,6 +455,7 @@ function D.Finish(c, out)
 	D.lastRec = rec
 	if ns.Sell then ns.Sell.heldDirty = true end
 	if ns.Stats and ns.Stats.Invalidate then ns.Stats.Invalidate() end
+	if ns.SalvagerInvalidate then ns.SalvagerInvalidate() end
 	D.Refresh()
 	return rec
 end
