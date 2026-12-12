@@ -598,7 +598,8 @@ end
 -- With an enchanting material in the Sell tab of Blizzard's auction house
 -- window, a block in that tab, under Create Auction, says whether now is a
 -- good time to sell it and suggests a price ("Use this price" puts it in
--- Blizzard's price box). Hovering the block shows the rest: who sells it
+-- Blizzard's price box). Auctionator's Selling tab gets the same in a strip
+-- right of the item's name. Hovering either shows the rest: who sells it
 -- for how much right now, its usual price (the median of its hourly prices
 -- of the last days), the hours it usually sells for most, and whether three
 -- lesser essences fetch more as one greater (or the other way round). The
@@ -614,12 +615,16 @@ local GOOD, LOW, WAIT = 3, -5, 3      -- the advice, in %: above usual, below us
 -- The block: its width, where it starts against Create Auction (which
 -- Blizzard places 74 px in from the tab's left side), and the button's width.
 local TAB_W, TAB_X, TAB_GAP, USE_W = 326, -67, 10, 100
+-- Auctionator's strip: its gap after the item's name, and how far past
+-- Auctionator's 600 px item frame it may go: its refresh button ends 110
+-- past it and is at most 32 wide.
+local STRIP_GAP, STRIP_RIGHT = 16, 72
 
 local isMat = {}
 for i = 1, #ns.MAT_ORDER do isMat[ns.MAT_ORDER[i]] = true end
 Sell.IsMat = isMat
 
-local tab = { resultsAt = {} } -- the panel; tab.id: the material in the sell slot
+local tab = { resultsAt = {}, frames = {} } -- the panel; tab.id: the material for sale, tab.host: the tab it is in
 Sell.tab = tab
 
 -- A material's listings as the auction house last gave them: other
@@ -880,12 +885,36 @@ local function SellFrame()
 	return ah and ah.CommoditiesSellFrame
 end
 
+-- Auctionator's Selling tab, when Auctionator is there (it makes the tab
+-- when the auction house first opens): the frame with the item for sale.
+local function AtorFrame()
+	local t = rawget(_G, "AuctionatorSellingFrame")
+	return type(t) == "table" and t.SaleItemFrame or nil
+end
+
 local function SellItemID(sf)
 	if not (sf and sf.GetItem) then return nil end
 	local loc = sf:GetItem()
 	if not loc or (loc.IsValid and not loc:IsValid()) then return nil end
 	local ok, id = pcall(C_Item.GetItemID, loc)
 	return ok and id or nil
+end
+
+-- Where an item is up for sale, and which: Blizzard's Sell tab or
+-- Auctionator's Selling tab (only one shows at a time). Auctionator keeps
+-- its item in itemInfo.
+local function Selling()
+	local sf = SellFrame()
+	if sf and sf:IsVisible() then
+		local id = SellItemID(sf)
+		if id then return id, sf end
+	end
+	local sale = AtorFrame()
+	if sale and sale:IsVisible() and type(sale.itemInfo) == "table" then
+		local id = tonumber(sale.itemInfo.itemID)
+		if id then return id, sale end
+	end
+	return nil
 end
 
 -- Text of the block: at most that many lines, cut short past them (the
@@ -903,6 +932,18 @@ local function TextHeight(fs)
 	return max(h or 0, 12)
 end
 
+local function UseButton(f)
+	local b = Kit.Button(f, "Use this price", USE_W, 0, 0)
+	b:SetScript("OnClick", function() Sell.UsePrice() end)
+	b:SetScript("OnEnter", function(self)
+		Kit.Tooltip(self, "Use this price", "Puts DE Sniper's suggested price in the price box. You still choose how many and press "
+			.. ((tab.host == SellFrame()) and "Create Auction" or "Post") .. " yourself.")
+	end)
+	b:SetScript("OnLeave", Kit.HideTooltip)
+	return b
+end
+
+-- Blizzard's Sell tab: a block under Create Auction.
 local function BuildTab(sf)
 	local f = CreateFrame("Frame", "DESniperSellTab", sf)
 	f:SetSize(TAB_W, 60)
@@ -916,15 +957,33 @@ local function BuildTab(sf)
 	f:SetScript("OnEnter", function(self) Sell.ShowTabTip(self) end)
 	f:SetScript("OnLeave", Kit.HideTooltip)
 	f.advice = BlockText(f, "GameFontHighlightSmall", TAB_W, 2)
-	f.use = Kit.Button(f, "Use this price", USE_W, 0, 0)
-	f.use:SetScript("OnClick", function() Sell.UsePrice() end)
-	f.use:SetScript("OnEnter", function(self)
-		Kit.Tooltip(self, "Use this price", "Puts DE Sniper's suggested price in the price box. You still choose how many and press Create Auction yourself.")
-	end)
-	f.use:SetScript("OnLeave", Kit.HideTooltip)
+	f.use = UseButton(f)
 	f.price = BlockText(f, "GameFontHighlightSmall", TAB_W - USE_W - 6, 2)
 	f.price:SetPoint("LEFT", f.use, "RIGHT", 6, 0)
 	f.more = BlockText(f, "GameFontDisableSmall", TAB_W, 1)
+	f:Hide()
+	return f
+end
+
+-- Auctionator's Selling tab is full but for its title row, right of the
+-- item's name: a strip there, two lines and the button.
+local function BuildStrip(sale)
+	local f = CreateFrame("Frame", "DESniperSellStrip", sale)
+	f.strip = true
+	f:SetFrameLevel((tonumber(((sale.TitleArea or sale):GetFrameLevel())) or 0) + 10)
+	f:EnableMouse(true)
+	f:SetScript("OnEnter", function(self) Sell.ShowTabTip(self) end)
+	f:SetScript("OnLeave", Kit.HideTooltip)
+	f.use = UseButton(f)
+	f.use:ClearAllPoints()
+	f.use:SetPoint("RIGHT", f, "RIGHT", 0, 0)
+	-- one line each, cut short with "..." (the tooltip has them whole)
+	f.advice = Kit.Text(f, "GameFontHighlightSmall")
+	f.advice:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -1)
+	f.advice:SetPoint("TOPRIGHT", f.use, "TOPLEFT", -8, 0)
+	f.price = Kit.Text(f, "GameFontHighlightSmall")
+	f.price:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 0, 1)
+	f.price:SetPoint("BOTTOMRIGHT", f.use, "BOTTOMLEFT", -8, 0)
 	f:Hide()
 	return f
 end
@@ -940,91 +999,127 @@ function Sell.PlaceTab(f, sf)
 	end
 end
 
--- Hovering the block: everything the panel knows.
+-- In Auctionator's title row, from the item's name (it moves with it) to
+-- just short of Auctionator's refresh button.
+function Sell.PlaceStrip(f, sale)
+	f:ClearAllPoints()
+	local title = sale.TitleArea
+	if title and title.Text then
+		f:SetPoint("TOPLEFT", title.Text, "TOPRIGHT", STRIP_GAP, 5)
+		f:SetPoint("BOTTOMRIGHT", title, "BOTTOMRIGHT", STRIP_RIGHT, 0)
+	else
+		f:SetSize(TAB_W, 24)
+		f:SetPoint("BOTTOMRIGHT", sale, "TOPRIGHT", STRIP_RIGHT, 2)
+	end
+end
+
+-- Hovering the block or the strip: everything the panel knows.
 function Sell.ShowTabTip(owner)
 	if not (tab.id and tab.lines) then return end
 	Kit.Tooltip(owner, "DE Sniper: selling " .. ns.MatName(tab.id), unpack(tab.lines))
 end
 
--- Puts the suggestion in Blizzard's price box.
+-- Puts the suggestion in the price box of the tab it is shown in.
 function Sell.UsePrice()
-	local sf = SellFrame()
-	local price = tab.price
-	if not (sf and sf.PriceInput and price and tab.id) then return end
-	sf.PriceInput:SetAmount(price)
-	if sf.UpdatePostState then pcall(sf.UpdatePostState, sf) end
-	ns.Debug("sell: %s price set to %d (%s)", ns.MatName(tab.id), price, tostring(tab.why))
+	local host, price = tab.host, tab.price
+	if not (host and price and tab.id) then return end
+	local where = ""
+	if host == SellFrame() then
+		if not host.PriceInput then return end
+		host.PriceInput:SetAmount(price)
+		if host.UpdatePostState then pcall(host.UpdatePostState, host) end
+	else
+		-- Auctionator's own way of setting it, so its bid price follows
+		local ok = type(host.UpdateSalesPrice) == "function" and pcall(host.UpdateSalesPrice, host, price)
+		if not ok then
+			if not (host.Price and host.Price.SetAmount) then return end
+			host.Price:SetAmount(price)
+		end
+		where = " in Auctionator"
+	end
+	ns.Debug("sell: %s price set to %d (%s)%s", ns.MatName(tab.id), price, tostring(tab.why), where)
 end
 
 function Sell.UpdateTab()
-	local id, sf = tab.id, SellFrame()
-	if not (id and sf) then return end
-	local f = tab.frame
+	local id, host = tab.id, tab.host
+	if not (id and host) then return end
+	local f = tab.frames[host]
 	if not f then
-		f = BuildTab(sf)
-		tab.frame = f
+		f = (host == SellFrame()) and BuildTab(host) or BuildStrip(host)
+		tab.frames[host] = f
 	end
-	Sell.PlaceTab(f, sf)
+	tab.frame = f
 	local lines, s, others, _, waiting, convert = Sell.TabLines(id)
 	tab.lines = lines
 	tab.price, tab.why = s and s.price, s and s.why
-	f.advice:SetText(lines[1])
-	if s then
-		f.price:SetText(string.format("|cffffffff%s|r each: %s", ns.Money(s.price), Sell.ShortWhy(s)))
-		f.use:Enable()
+	local price = s and string.format("|cffffffff%s|r each: %s", ns.Money(s.price), Sell.ShortWhy(s))
+		or (waiting and "Reading its listings..." or "No price to suggest: nobody sells it and it has no history.")
+	if s then f.use:Enable() else f.use:Disable() end
+	if f.strip then
+		Sell.PlaceStrip(f, host)
+		-- what to do (for an essence worth combining or splitting, that
+		-- first), and the price
+		f.advice:SetText(convert and ("|cffffd200" .. convert .. "|r") or lines[1])
+		f.price:SetText(s and ("Suggested " .. price) or price)
 	else
-		f.price:SetText(waiting and "Reading its listings..." or "No price to suggest: nobody sells it and it has no history.")
-		f.use:Disable()
+		Sell.PlaceTab(f, host)
+		f.advice:SetText(lines[1])
+		f.price:SetText(price)
+		f.more:SetText(convert and ("|cffffd200" .. convert .. "|r") or "DE Sniper - hover for listings, usual price, best hours")
+		-- top to bottom: what to do, the price with its button, one more line
+		f.advice:ClearAllPoints()
+		f.advice:SetPoint("TOPLEFT", 0, 0)
+		local y = -(TextHeight(f.advice) + 5)
+		f.use:ClearAllPoints()
+		f.use:SetPoint("TOPLEFT", 0, y)
+		y = y - 22 - 4
+		f.more:ClearAllPoints()
+		f.more:SetPoint("TOPLEFT", 0, y)
+		f:SetHeight(-y + TextHeight(f.more))
 	end
-	f.more:SetText(convert and ("|cffffd200" .. convert .. "|r") or "DE Sniper - hover for listings, usual price, best hours")
-	-- top to bottom: what to do, the price with its button, one more line
-	f.advice:ClearAllPoints()
-	f.advice:SetPoint("TOPLEFT", 0, 0)
-	local y = -(TextHeight(f.advice) + 5)
-	f.use:ClearAllPoints()
-	f.use:SetPoint("TOPLEFT", 0, y)
-	y = y - 22 - 4
-	f.more:ClearAllPoints()
-	f.more:SetPoint("TOPLEFT", 0, y)
-	f:SetHeight(-y + TextHeight(f.more))
 	f:Show()
 	if GameTooltip and GameTooltip:IsOwned(f) then Sell.ShowTabTip(f) end
 	-- in the log once per item, with what the auction house said
 	if not tab.logged and tab.resultsAt[id] and tab.resultsAt[id] >= (tab.since or 0) then
 		tab.logged = true
 		local usual = Sell.Usual(id)
-		ns.Debug("sell: %s in the sell slot, suggested %s (%s), cheapest %s of %d listed, usual %s",
-			ns.MatName(id), tostring(tab.price), tostring(tab.why), tostring(others[1] and others[1].price),
-			s and s.total or 0, tostring(usual and usual.price))
+		ns.Debug("sell: %s in %s, suggested %s (%s), cheapest %s of %d listed, usual %s",
+			ns.MatName(id), f.strip and "Auctionator's Selling tab" or "the sell slot", tostring(tab.price), tostring(tab.why),
+			tostring(others[1] and others[1].price), s and s.total or 0, tostring(usual and usual.price))
 	end
 end
 
--- Blizzard's sell window got an item, lost it, or was shown or hidden.
+-- An item went in or out of a sell tab, or one was shown or hidden.
 function Sell.TabChanged()
-	local sf = SellFrame()
-	local id = sf and sf:IsShown() and SellItemID(sf)
+	local id, host = Selling()
 	if not (id and isMat[id]) then
-		tab.id, tab.lines = nil, nil
-		if tab.frame then
-			if GameTooltip and GameTooltip:IsOwned(tab.frame) then GameTooltip:Hide() end
-			tab.frame:Hide()
+		tab.id, tab.lines, tab.host = nil, nil, nil
+		for _, fr in pairs(tab.frames) do
+			if GameTooltip and GameTooltip:IsOwned(fr) then GameTooltip:Hide() end
+			fr:Hide()
 		end
 		return
 	end
-	if tab.id ~= id then
+	if tab.id ~= id or tab.host ~= host then
 		tab.id, tab.logged, tab.since = id, nil, GetTime()
 	end
+	for h, fr in pairs(tab.frames) do
+		if h ~= host then fr:Hide() end
+	end
+	tab.host = host
 	Sell.UpdateTab()
 end
 
--- Search results for a material came in (Blizzard's or our own).
+-- Search results for a material came in (Blizzard's, Auctionator's or our
+-- own).
 function Sell.OnResults(id)
 	if not id then return end
 	tab.resultsAt[id] = GetTime()
 	if tab.id == id and tab.frame and tab.frame:IsShown() then Sell.UpdateTab() end
 end
 
--- What you list goes in the log, with the suggestion of the moment.
+-- What you list goes in the log, with the suggestion of the moment: from
+-- either tab, since Auctionator posts through the same call.
 function Sell.OnPosted(item, duration, quantity, unitPrice)
 	local ok, id = pcall(C_Item.GetItemID, item)
 	if not (ok and id and isMat[id]) then return end
@@ -1035,6 +1130,10 @@ end
 -- Blizzard's auction house window exists once it has been opened: hook
 -- its sell window then.
 function Sell.HookTab()
+	if not tab.postHooked and C_AuctionHouse and C_AuctionHouse.PostCommodity and hooksecurefunc then
+		tab.postHooked = true
+		hooksecurefunc(C_AuctionHouse, "PostCommodity", Sell.OnPosted)
+	end
 	if tab.hooked then return end
 	local sf = SellFrame()
 	if not (sf and sf.SetItem and hooksecurefunc) then return end
@@ -1044,16 +1143,37 @@ function Sell.HookTab()
 		sf:HookScript("OnShow", function() Sell.TabChanged() end)
 		sf:HookScript("OnHide", function() Sell.TabChanged() end)
 	end
-	if C_AuctionHouse and C_AuctionHouse.PostCommodity then
-		hooksecurefunc(C_AuctionHouse, "PostCommodity", Sell.OnPosted)
-	end
 	Sell.TabChanged()
+end
+
+-- Auctionator's item frame runs Update whenever its item changes.
+function Sell.HookAuctionator()
+	if tab.atorHooked then return end
+	local sale = AtorFrame()
+	if not (sale and type(sale.Update) == "function" and hooksecurefunc) then return end
+	tab.atorHooked = true
+	hooksecurefunc(sale, "Update", function() Sell.TabChanged() end)
+	if sale.HookScript then
+		sale:HookScript("OnShow", function() Sell.TabChanged() end)
+		sale:HookScript("OnHide", function() Sell.TabChanged() end)
+	end
+	ns.Debug("sell: Auctionator's Selling tab found")
+	Sell.TabChanged()
+end
+
+local function HookAll()
+	Sell.HookTab()
+	Sell.HookAuctionator()
 end
 
 function Sell.OnAuctionHouse(open)
 	if not open then return end
-	Sell.HookTab()
-	if not tab.hooked and C_Timer and C_Timer.After then C_Timer.After(0, Sell.HookTab) end
+	HookAll()
+	-- Blizzard's window and Auctionator's tabs may come a moment later
+	if C_Timer and C_Timer.After then
+		C_Timer.After(0, HookAll)
+		C_Timer.After(1, HookAll)
+	end
 end
 
 ----------------------------------------------------------------------

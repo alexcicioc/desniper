@@ -96,6 +96,11 @@ function Methods.Hide(self)
 	end
 end
 function Methods.IsShown(self) return self._shown end
+-- shown, and its parents too (the mock knows a parent only when told one)
+function Methods.IsVisible(self)
+	if not self._shown then return false end
+	return self._parent == nil or self._parent:IsVisible()
+end
 function Methods.Enable(self) self._enabled = true end
 function Methods.Disable(self) self._enabled = false end
 function Methods.IsEnabled(self) return self._enabled end
@@ -145,6 +150,7 @@ end
 
 function CreateFrame(kind, name, parent, template)
 	local w = NewWidget(kind, name)
+	w._parent = parent
 	if type(template) == "string" and template:find("SecureActionButtonTemplate", 1, true) then w._secure = true end
 	if name then _G[name] = w end
 	return w
@@ -576,6 +582,7 @@ function Mock.reset()
 	_G.DESniperFrame, _G.DESniperBuyButton, _G.AuctionHouseFrame = nil, nil, nil
 	_G.DESniperAcceptButton, _G.DESniperSkipButton, _G.DESniperSellTab = nil, nil, nil
 	_G.DESniperIgnoredFrame = nil
+	_G.AuctionatorSellingFrame, _G.DESniperSellStrip = nil, nil
 	Mock.menu = nil
 end
 
@@ -897,6 +904,61 @@ function Mock.auctionHouseUI()
 	end
 	_G.AuctionHouseFrame = ah
 	return ah, sf
+end
+
+-- Auctionator's Selling tab, as far as the sell panel uses it: its item
+-- frame (itemInfo, the title row, the price box, Update, UpdateSalesPrice)
+-- inside the tab frame, hidden until its tab is picked. Made by the tests
+-- that need it; Mock.reset drops it.
+function Mock.auctionatorUI()
+	local t = NewWidget("Frame", "AuctionatorSellingFrame")
+	t._shown = false
+	local sale = NewWidget("Frame")
+	sale._parent = t
+	t.SaleItemFrame = sale
+	sale.TitleArea = NewWidget("Frame")
+	sale.TitleArea.Text = NewWidget("FontString")
+	sale.Price = NewWidget("Frame")
+	function sale.Price:SetAmount(v) self._amount = v end
+	function sale.Price:GetAmount() return self._amount or 0 end
+	-- what Auctionator does with a new item: name it, price it from its own
+	-- data, and search for it
+	function sale:Update()
+		local info = self.itemInfo
+		self.TitleArea.Text:SetText(info and info.itemName or "")
+		if info then
+			self.Price:SetAmount(100)
+			C_AuctionHouse.SendSearchQuery(C_AuctionHouse.MakeItemKey(info.itemID), {}, true)
+		end
+	end
+	function sale:UpdateSalesPrice(price)
+		self.salesPriceCalls = (self.salesPriceCalls or 0) + 1
+		self.Price:SetAmount(price)
+	end
+	-- a click on an item in its bag list (nil: none)
+	function sale:Pick(id, count)
+		self.itemInfo = id and { itemID = id, count = count or 1, location = Mock.itemLocation(id, count or 1),
+			itemName = Items[id] and Items[id].name or ("item " .. id) } or nil
+		self:Update()
+	end
+	function sale:PostItem()
+		local info = self.itemInfo
+		C_AuctionHouse.PostCommodity(info.location, 2, info.count, self.Price:GetAmount())
+		self:Pick(nil)
+	end
+	-- picking the tab shows the item frame with it, leaving it hides it
+	function t:Show()
+		if self._shown then return end
+		self._shown = true
+		if sale._scripts.OnShow then sale._scripts.OnShow(sale) end
+	end
+	function t:Hide()
+		if not self._shown then return end
+		self._shown = false
+		if sale._scripts.OnHide then sale._scripts.OnHide(sale) end
+	end
+	_G.AuctionatorSellingFrame = t
+	return t, sale
 end
 
 function C_AuctionHouse.PlaceBid(auctionID, amount)

@@ -1,4 +1,4 @@
-DE Sniper 0.14.3 - for WoW Forever (client 1.60.1)
+DE Sniper 0.15.0 - for WoW Forever (client 1.60.1)
 
 Finds auction house gear that is worth more disenchanted than it costs, and
 buys it one key press at a time, inside the margin you set.
@@ -284,7 +284,9 @@ WHEN TO SELL
   In the auction house's Sell tab: put an enchanting material in the slot
   and the space under Create Auction says whether to sell it now and what
   to ask, with a "Use this price" button. Hover that space for the rest.
-  (Auctionator's Selling tab does not show it: use Blizzard's Sell tab.)
+  With Auctionator, its Selling tab shows the same right of the item's
+  name: what to do (for an essence worth combining or splitting, that
+  first), the suggested price and "Use this price"; hover it for the rest.
   * Whether to sell now: above its usual price (a good time), below it
     (hold it if you can), or usually a few % higher at another hour (worth
     waiting). Its usual price is the median of its hourly prices of the
@@ -295,7 +297,8 @@ WHEN TO SELL
     When your own listing is already in front, the same price as yours.
     With nobody else selling, its usual or last seen price. What you get
     each after the 5% cut is in the tooltip. "Use this price" puts it in
-    the price box; you still choose how many and press Create Auction.
+    the price box; you still choose how many and press Create Auction (or
+    Post, in Auctionator).
   * In the tooltip: who sells it for how much right now, its usual price,
     its best hours. For essences, whether three lesser fetch more as one
     greater (or one greater as three lesser) shows under the price too:
