@@ -1,4 +1,4 @@
-DE Sniper 0.14.2 - for WoW Forever (client 1.60.1)
+DE Sniper 0.14.3 - for WoW Forever (client 1.60.1)
 
 Finds auction house gear that is worth more disenchanted than it costs, and
 buys it one key press at a time, inside the margin you set.
@@ -282,8 +282,9 @@ WHEN TO SELL
   /des sell chat       the same in chat
 
   In the auction house's Sell tab: put an enchanting material in the slot
-  and a panel under the auction house window says whether to sell it now
-  and what to ask.
+  and the space under Create Auction says whether to sell it now and what
+  to ask, with a "Use this price" button. Hover that space for the rest.
+  (Auctionator's Selling tab does not show it: use Blizzard's Sell tab.)
   * Whether to sell now: above its usual price (a good time), below it
     (hold it if you can), or usually a few % higher at another hour (worth
     waiting). Its usual price is the median of its hourly prices of the
@@ -293,13 +294,14 @@ WHEN TO SELL
     under the rest, 1c under the rest instead: those sell first anyway.
     When your own listing is already in front, the same price as yours.
     With nobody else selling, its usual or last seen price. What you get
-    each after the 5% cut is next to it. "Use this price" puts it in the
-    price box; you still choose how many and press Post.
-  * Who sells it for how much right now, its usual price, its best hours,
-    and for essences whether three lesser fetch more as one greater (or
-    one greater as three lesser), to combine or split them first.
-  The panel reads the listings Blizzard's window asks for when the item
-  goes in: it sends no query of its own. What you post goes in the log.
+    each after the 5% cut is in the tooltip. "Use this price" puts it in
+    the price box; you still choose how many and press Create Auction.
+  * In the tooltip: who sells it for how much right now, its usual price,
+    its best hours. For essences, whether three lesser fetch more as one
+    greater (or one greater as three lesser) shows under the price too:
+    combine or split them first.
+  It reads the listings Blizzard's window asks for when the item goes in:
+  it sends no query of its own. What you post goes in the log.
 
 TIMING
   The bottom line of the window shows how fast this auction house answers:

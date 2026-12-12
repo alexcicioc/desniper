@@ -3325,11 +3325,13 @@ scenario("a picked row over your limits gets Accept under it, brought into view"
 	eq(ns.B.state, "ARMED", "Accept still works from a macro")
 end)
 
+-- What hovering the Sell tab's block shows, under its title.
 local function sellLines()
+	local f = DESniperSellTab
+	f._scripts.OnEnter(f)
 	local out = {}
-	for _, fs in ipairs(DESniperSellTab.lines) do
-		if fs:IsShown() then out[#out + 1] = fs:GetText() end
-	end
+	for i = 2, #GameTooltip._lines do out[#out + 1] = GameTooltip._lines[i].left end
+	f._scripts.OnLeave(f)
 	return out
 end
 
@@ -3342,9 +3344,21 @@ scenario("an enchanting material in the Sell tab gets a suggested price", functi
 	sf:SetItem(Mock.itemLocation(SOUL, 20))
 	local f = DESniperSellTab
 	check(f and f:IsShown(), "a panel for the material")
-	eq(sellLines()[2], "Reading its listings...", "until the auction house answers")
+	-- in the Sell tab itself, under Create Auction, where nothing covers it
+	local at = f._points and f._points[1] or {}
+	check(at[1] == "TOPLEFT" and at[2] == sf.PostButton and at[3] == "BOTTOMLEFT", "under Create Auction")
+	check(f:GetFrameLevel() >= sf.PostButton:GetFrameLevel() and f:GetFrameLevel() > sf.Overlay:GetFrameLevel(),
+		"above the overlay for dropping items, so its button clicks")
+	eq(f.price:GetText(), "Reading its listings...", "until the auction house answers")
+	eq(sellLines()[2], "Reading its listings...", "the tooltip says so too")
 	check(not f.use:IsEnabled(), "no price to use yet")
 	Mock.advance(0.5)
+	eq(f.price:GetText(), "|cffffffff" .. ns.Money(409) .. "|r each: 1c under the cheapest", "the suggested price in short")
+	check((f.advice:GetText() or ""):find("No price history for it yet", 1, true), "what to do")
+	check((f.more:GetText() or ""):find("hover for listings, usual price, best hours", 1, true), "and where the rest is")
+	f._scripts.OnEnter(f)
+	eq(GameTooltip._lines[1] and GameTooltip._lines[1].left, "DE Sniper: selling Soul Dust", "hovering it: the whole story")
+	f._scripts.OnLeave(f)
 	local lines = sellLines()
 	check(lines[2]:find("Suggested: |cffffffff" .. ns.Money(409) .. "|r each, 1c under the cheapest. You get " .. ns.Money(388) .. " each after the 5% cut.", 1, true),
 		"1c under the cheapest, and what you get: " .. lines[2])
@@ -3358,9 +3372,11 @@ scenario("an enchanting material in the Sell tab gets a suggested price", functi
 	eq(sf.PriceInput:GetAmount(), 409, "puts it in the price box")
 	check((sf.updates or 0) > 0, "and lets Blizzard's window update its totals")
 	check(logHas(ns, "sell: Soul Dust price set to 409 (under)"), "logged")
+	f._scripts.OnEnter(f)
 	sf:PostItem()
 	check(logHas(ns, "posted: Soul Dust x20 at 409 each (suggested 409)"), "what you list is logged")
 	check(not f:IsShown(), "the slot is empty after posting: no panel")
+	check(not GameTooltip:IsOwned(f), "nor its tooltip")
 	sf:SetItem(Mock.itemLocation(1001, 1))
 	Mock.advance(0.5)
 	check(not f:IsShown(), "nor for an item that is not a material")
@@ -3386,11 +3402,13 @@ scenario("the suggestion skips a few cheap units, matches your own, and works wi
 	end
 	local lines = sell({ { 300, 3 }, { 410, 237 }, { 416, 217 } })
 	eq(ns.Sell.tab.price, 409, "1c under the rest")
+	eq(DESniperSellTab.price:GetText(), "|cffffffff" .. ns.Money(409) .. "|r each: 1c under " .. ns.Money(410) .. ", past 3 cheap ones", "in short")
 	check(lines[2]:find("1c under " .. ns.Money(410) .. ": the 3 at " .. ns.Money(300) .. " are far under the rest and sell first anyway", 1, true),
 		"says why: " .. lines[2])
 	lines = sell({ { 405, 20, own = true }, { 410, 237 } })
 	eq(ns.Sell.tab.price, 405, "your own listing is already in front: the same price")
 	check(lines[2]:find("the same as yours, already in front of the rest", 1, true), "says so: " .. lines[2])
+	eq(DESniperSellTab.price:GetText(), "|cffffffff" .. ns.Money(405) .. "|r each: the same as yours", "in short")
 	check(lines[3]:find("Yours: 20 at " .. ns.Money(405), 1, true), "and lists yours: " .. lines[3])
 	lines = sell({ { 300, 5, own = true }, { 410, 237 } })
 	eq(ns.Sell.tab.price, 409, "your own far under the rest are not matched")
@@ -3398,6 +3416,8 @@ scenario("the suggestion skips a few cheap units, matches your own, and works wi
 	check(lines[3]:find("Nobody else is selling it right now.", 1, true), "nobody selling: " .. tostring(lines[3]))
 	eq(ns.Sell.tab.price, nil, "and no history: no price")
 	check(lines[2]:find("No price to suggest", 1, true), "says so: " .. lines[2])
+	check((DESniperSellTab.price:GetText() or ""):find("No price to suggest", 1, true), "in the block too")
+	check(not DESniperSellTab.use:IsEnabled(), "nothing to use")
 	ns.sdb.mats[SOUL] = { price = 420, checked = time() }
 	lines = sell({})
 	eq(ns.Sell.tab.price, 420, "the last price seen then")
@@ -3450,6 +3470,7 @@ scenario("the Sell tab says when three lesser essences fetch more as a greater",
 	local lines = sellLines()
 	check(lines[#lines]:find("Three of these make one Greater Astral Essence, which sells for " .. ns.Money(1500) .. ": " .. ns.Money(500) .. " each, 11% more. Combine them before you sell.", 1, true),
 		"combine them: " .. lines[#lines])
+	eq(DESniperSellTab.more:GetText(), "|cffffd200Combine three into one Greater Astral Essence: 11% more.|r", "in the block, in short")
 	sf:SetItem(Mock.itemLocation(G_ASTRAL, 2))
 	Mock.advance(0.5)
 	lines = sellLines()

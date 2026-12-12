@@ -596,20 +596,24 @@ end
 -- Selling a material at the auction house
 --
 -- With an enchanting material in the Sell tab of Blizzard's auction house
--- window, a panel under that window says whether now is a good time to
--- sell it and suggests a price: who sells it for how much right now, its
--- usual price (the median of its hourly prices of the last days), the
--- hours it usually sells for most, and whether three lesser essences fetch
--- more as one greater (or the other way round). "Use this price" puts the
--- suggestion in Blizzard's price box. The listings are the ones Blizzard's
--- window asks for when the item goes in: the panel sends no query.
+-- window, a block in that tab, under Create Auction, says whether now is a
+-- good time to sell it and suggests a price ("Use this price" puts it in
+-- Blizzard's price box). Hovering the block shows the rest: who sells it
+-- for how much right now, its usual price (the median of its hourly prices
+-- of the last days), the hours it usually sells for most, and whether three
+-- lesser essences fetch more as one greater (or the other way round). The
+-- listings are the ones Blizzard's window asks for when the item goes in:
+-- it sends no query. (Under the window, where it was before, the tabs
+-- covered it and the bottom of the screen cut it off.)
 ----------------------------------------------------------------------
 
 local USUAL_DAYS, USUAL_MIN = 7, 4    -- usual price: the median of 7 days' hourly prices (at least 4 of them)
 local DEPTH_MIN, DEPTH_SHARE = 20, 0.02 -- the market's price: where 20 units, or 2% of all listed, are on sale
 local CHEAP = 0.95                    -- listings under 95% of that are a few cheap ones that sell first anyway
 local GOOD, LOW, WAIT = 3, -5, 3      -- the advice, in %: above usual, below usual, a better hour
-local TAB_W = 440
+-- The block: its width, where it starts against Create Auction (which
+-- Blizzard places 74 px in from the tab's left side), and the button's width.
+local TAB_W, TAB_X, TAB_GAP, USE_W = 326, -67, 10, 100
 
 local isMat = {}
 for i = 1, #ns.MAT_ORDER do isMat[ns.MAT_ORDER[i]] = true end
@@ -752,21 +756,26 @@ local function Ask(id)
 end
 
 -- Three lesser essences make one greater and one greater splits into three
--- lesser: a line when the other form fetches 3% more, or nil.
+-- lesser: a line when the other form fetches 3% more, and a short one for
+-- the block; or nil.
 function Sell.ConvertNote(id, now)
 	if not now or now <= 0 then return nil end
 	local greater, lesser = ns.LESSER_TO_GREATER[id], ns.GREATER_TO_LESSER[id]
 	if greater then
 		local pg = Ask(greater)
 		if pg and pg / 3 >= now * 1.03 then
+			local more = Signed((pg / 3 / now - 1) * 100):sub(2)
 			return string.format("Three of these make one %s, which sells for %s: %s each, %s more. Combine them before you sell.",
-				ns.MatName(greater), ns.Money(pg), ns.Money(floor(pg / 3)), Signed((pg / 3 / now - 1) * 100):sub(2))
+				ns.MatName(greater), ns.Money(pg), ns.Money(floor(pg / 3)), more),
+				string.format("Combine three into one %s: %s more.", ns.MatName(greater), more)
 		end
 	elseif lesser then
 		local pl = Ask(lesser)
 		if pl and pl * 3 >= now * 1.03 then
+			local more = Signed((pl * 3 / now - 1) * 100):sub(2)
 			return string.format("It splits into three %s at %s each, %s in all: %s more. Split it before you sell.",
-				ns.MatName(lesser), ns.Money(pl), ns.Money(pl * 3), Signed((pl * 3 / now - 1) * 100):sub(2))
+				ns.MatName(lesser), ns.Money(pl), ns.Money(pl * 3), more),
+				string.format("Split it into three %s: %s more.", ns.MatName(lesser), more)
 		end
 	end
 	return nil
@@ -848,9 +857,22 @@ function Sell.TabLines(id)
 			MIN_DAYS, ndays)
 	end
 
-	local convert = Sell.ConvertNote(id, now)
+	local convert, short = Sell.ConvertNote(id, now)
 	if convert then lines[#lines + 1] = convert end
-	return lines, s, others, own
+	return lines, s, others, own, waiting, short
+end
+
+-- The suggestion in a few words, for the block (the tooltip has it whole).
+function Sell.ShortWhy(s)
+	local step = (s.step > 1) and "1s" or "1c"
+	if s.why == "under" then return step .. " under the cheapest" end
+	if s.why == "cheap" then
+		return string.format("%s under %s, past %s", step, ns.Money(s.target.price),
+			(s.cheap.units == 1) and "1 cheap one" or (s.cheap.units .. " cheap ones"))
+	end
+	if s.why == "own" then return s.alone and "only yours are listed" or "the same as yours" end
+	if s.why == "usual" then return "its usual price: nobody else sells it" end
+	return "the last price seen: nobody else sells it"
 end
 
 local function SellFrame()
@@ -866,31 +888,62 @@ local function SellItemID(sf)
 	return ok and id or nil
 end
 
+-- Text of the block: at most that many lines, cut short past them (the
+-- tooltip has it whole).
+local function BlockText(f, font, width, lines)
+	local fs = Kit.Text(f, font)
+	if fs.SetWordWrap then fs:SetWordWrap(true) end
+	if fs.SetMaxLines then fs:SetMaxLines(lines) end
+	fs:SetWidth(width)
+	return fs
+end
+
+local function TextHeight(fs)
+	local h = fs.GetStringHeight and tonumber((fs:GetStringHeight())) or nil
+	return max(h or 0, 12)
+end
+
 local function BuildTab(sf)
-	local f = CreateFrame("Frame", "DESniperSellTab", sf, "BackdropTemplate")
-	f:SetSize(TAB_W, 120)
-	f:SetClampedToScreen(true)
-	if f.SetBackdrop then
-		f:SetBackdrop({
-			bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
-			edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-			edgeSize = 14,
-			insets = { left = 3, right = 3, top = 3, bottom = 3 },
-		})
-		f:SetBackdropColor(0.04, 0.04, 0.06, 0.96)
-		f:SetBackdropBorderColor(0.4, 0.4, 0.45, 1)
-	end
-	f.title = Kit.Text(f, "GameFontNormal")
-	f.title:SetPoint("TOPLEFT", 10, -9)
-	f.use = Kit.Button(f, "Use this price", 110, TAB_W - 120, -6)
+	local f = CreateFrame("Frame", "DESniperSellTab", sf)
+	f:SetSize(TAB_W, 60)
+	-- Blizzard covers the Sell tab with an overlay for dropping items on it
+	-- and lifts Create Auction above it: the block goes as high, or its
+	-- button would not click
+	local level = (tonumber((sf:GetFrameLevel())) or 0) + 20
+	if sf.PostButton then level = max(level, tonumber((sf.PostButton:GetFrameLevel())) or 0) end
+	f:SetFrameLevel(level)
+	f:EnableMouse(true)
+	f:SetScript("OnEnter", function(self) Sell.ShowTabTip(self) end)
+	f:SetScript("OnLeave", Kit.HideTooltip)
+	f.advice = BlockText(f, "GameFontHighlightSmall", TAB_W, 2)
+	f.use = Kit.Button(f, "Use this price", USE_W, 0, 0)
 	f.use:SetScript("OnClick", function() Sell.UsePrice() end)
 	f.use:SetScript("OnEnter", function(self)
-		Kit.Tooltip(self, "Use this price", "Puts the suggested price in the auction house's price box. You still choose how many and press Post yourself.")
+		Kit.Tooltip(self, "Use this price", "Puts DE Sniper's suggested price in the price box. You still choose how many and press Create Auction yourself.")
 	end)
 	f.use:SetScript("OnLeave", Kit.HideTooltip)
-	f.lines = {}
+	f.price = BlockText(f, "GameFontHighlightSmall", TAB_W - USE_W - 6, 2)
+	f.price:SetPoint("LEFT", f.use, "RIGHT", 6, 0)
+	f.more = BlockText(f, "GameFontDisableSmall", TAB_W, 1)
 	f:Hide()
 	return f
+end
+
+-- Under Create Auction, inside the Sell tab: Blizzard leaves that space
+-- empty, nothing else covers it, and it moves with the window.
+function Sell.PlaceTab(f, sf)
+	f:ClearAllPoints()
+	if sf.PostButton then
+		f:SetPoint("TOPLEFT", sf.PostButton, "BOTTOMLEFT", TAB_X, -TAB_GAP)
+	else
+		f:SetPoint("BOTTOMLEFT", sf, "BOTTOMLEFT", 18, 12)
+	end
+end
+
+-- Hovering the block: everything the panel knows.
+function Sell.ShowTabTip(owner)
+	if not (tab.id and tab.lines) then return end
+	Kit.Tooltip(owner, "DE Sniper: selling " .. ns.MatName(tab.id), unpack(tab.lines))
 end
 
 -- Puts the suggestion in Blizzard's price box.
@@ -911,33 +964,31 @@ function Sell.UpdateTab()
 		f = BuildTab(sf)
 		tab.frame = f
 	end
-	if AuctionHouseFrame then
-		f:ClearAllPoints()
-		f:SetPoint("TOPRIGHT", AuctionHouseFrame, "BOTTOMRIGHT", 0, -2)
-	end
-	local lines, s, others = Sell.TabLines(id)
+	Sell.PlaceTab(f, sf)
+	local lines, s, others, _, waiting, convert = Sell.TabLines(id)
+	tab.lines = lines
 	tab.price, tab.why = s and s.price, s and s.why
-	f.title:SetText("DE Sniper: selling " .. ns.MatName(id))
-	if tab.price then f.use:Enable() else f.use:Disable() end
-	local y = -32
-	for i = 1, #lines do
-		local fs = f.lines[i]
-		if not fs then
-			fs = Kit.Text(f, "GameFontHighlightSmall")
-			if fs.SetWordWrap then fs:SetWordWrap(true) end
-			fs:SetWidth(TAB_W - 20)
-			f.lines[i] = fs
-		end
-		fs:ClearAllPoints()
-		fs:SetPoint("TOPLEFT", 10, y)
-		fs:SetText(lines[i])
-		fs:Show()
-		local h = fs.GetStringHeight and fs:GetStringHeight()
-		y = y - max(tonumber(h) or 0, 12) - 4
+	f.advice:SetText(lines[1])
+	if s then
+		f.price:SetText(string.format("|cffffffff%s|r each: %s", ns.Money(s.price), Sell.ShortWhy(s)))
+		f.use:Enable()
+	else
+		f.price:SetText(waiting and "Reading its listings..." or "No price to suggest: nobody sells it and it has no history.")
+		f.use:Disable()
 	end
-	for i = #lines + 1, #f.lines do f.lines[i]:Hide() end
-	f:SetHeight(-y + 6)
+	f.more:SetText(convert and ("|cffffd200" .. convert .. "|r") or "DE Sniper - hover for listings, usual price, best hours")
+	-- top to bottom: what to do, the price with its button, one more line
+	f.advice:ClearAllPoints()
+	f.advice:SetPoint("TOPLEFT", 0, 0)
+	local y = -(TextHeight(f.advice) + 5)
+	f.use:ClearAllPoints()
+	f.use:SetPoint("TOPLEFT", 0, y)
+	y = y - 22 - 4
+	f.more:ClearAllPoints()
+	f.more:SetPoint("TOPLEFT", 0, y)
+	f:SetHeight(-y + TextHeight(f.more))
 	f:Show()
+	if GameTooltip and GameTooltip:IsOwned(f) then Sell.ShowTabTip(f) end
 	-- in the log once per item, with what the auction house said
 	if not tab.logged and tab.resultsAt[id] and tab.resultsAt[id] >= (tab.since or 0) then
 		tab.logged = true
@@ -953,8 +1004,11 @@ function Sell.TabChanged()
 	local sf = SellFrame()
 	local id = sf and sf:IsShown() and SellItemID(sf)
 	if not (id and isMat[id]) then
-		tab.id = nil
-		if tab.frame then tab.frame:Hide() end
+		tab.id, tab.lines = nil, nil
+		if tab.frame then
+			if GameTooltip and GameTooltip:IsOwned(tab.frame) then GameTooltip:Hide() end
+			tab.frame:Hide()
+		end
 		return
 	end
 	if tab.id ~= id then

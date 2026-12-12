@@ -32,9 +32,10 @@ and keeps track of what that really earned.
 - **When to sell**: what you bought and have not disenchanted, its
   materials' lowest asks then and now, an alert at the auction house when
   they are up, and which hours of the day your materials sell for most. In
-  the auction house's Sell tab, a panel for the material in the slot:
-  whether to sell now, a suggested price (one click puts it in the price
-  box), and whether three lesser essences fetch more as one greater.
+  the auction house's Sell tab, under Create Auction, for the material in
+  the slot: whether to sell now, a suggested price (one click puts it in
+  the price box), and whether three lesser essences fetch more as one
+  greater; the listings, usual price and best hours on hover.
 - **Item tooltips**: what any item disenchants into, each material with its
   chance, quantity and price, and the expected value, like Disenchantry's.
 - **A log** of what the auction house answers (timings, timeouts and what

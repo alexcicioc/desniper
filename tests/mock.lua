@@ -106,6 +106,14 @@ function Methods.GetText(self) return self._text end
 function Methods.CreateFontString(self) return NewWidget("FontString") end
 function Methods.CreateTexture(self) return NewWidget("Texture") end
 function Methods.GetPoint(self) return "CENTER", nil, "CENTER", 0, 0 end
+-- where a widget was put: its anchors, as given ({ point, relativeTo, relativePoint, x, y })
+function Methods.SetPoint(self, ...)
+	self._points = self._points or {}
+	self._points[#self._points + 1] = { ... }
+end
+function Methods.ClearAllPoints(self) self._points = {} end
+function Methods.SetFrameLevel(self, level) self._level = level end
+function Methods.GetFrameLevel(self) return self._level or 1 end
 function Methods.SetChecked(self, v) self._checked = v and true or false end
 function Methods.GetChecked(self) return self._checked end
 function Methods.HasFocus(self) return false end
@@ -454,6 +462,7 @@ function Tip.SetOwner(self, owner)
 	self._owner, self._lines, self._item = owner, {}, nil
 end
 function Tip.GetOwner(self) return self._owner end
+function Tip.IsOwned(self, f) return f ~= nil and self._owner == f and self._shown end
 function Tip.GetName(self) return self._name end
 function Tip.ClearLines(self) self._lines = {} end
 function Tip.NumLines(self) return #self._lines end
@@ -862,6 +871,11 @@ function Mock.auctionHouseUI()
 	local sf = NewWidget("Frame")
 	sf._shown = false
 	ah.CommoditiesSellFrame = sf
+	sf._level = 3
+	sf.Overlay = NewWidget("Button") -- takes the mouse over the whole Sell tab, for dropping items
+	sf.Overlay._level = 4
+	sf.PostButton = NewWidget("Button") -- Create Auction, lifted above the overlay
+	sf.PostButton._level = 350
 	sf.PriceInput = NewWidget("Frame")
 	function sf.PriceInput:SetAmount(v) self._amount = v end
 	function sf.PriceInput:GetAmount() return self._amount or 0 end
