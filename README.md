@@ -6,8 +6,8 @@ buys it one key press at a time inside the limits you set, disenchants it,
 and keeps track of what that really earned.
 
 - **Sniper window** at the auction house: every candidate valued from live
-  enchanting material prices (after the 5% AH cut), all priced first on
-  every visit, with how each price was taken one hover away; minimum
+  enchanting material prices (after the 5% AH cut), all priced in one
+  query first on every visit, with how each price was taken one hover away; minimum
   margin, minimum profit and price cap, most profitable first, a live check
   before every purchase, colours when a price climbs, Accept and Skip under
   the item being bought (only when they apply), a right-click menu on every
@@ -41,8 +41,8 @@ and keeps track of what that really earned.
 - **Item tooltips**: what any item disenchants into, each material with its
   chance, quantity and price, and the expected value, like Disenchantry's.
 - **A log** of what the auction house answers (timings, timeouts and what
-  the client did with a query that got no answer, each material's cheapest
-  listings) and what the addon did, kept in the saved variables to look at
+  the client did with a query that got no answer, each material's price)
+  and what the addon did, kept in the saved variables to look at
   afterwards.
 - **Minimap button** to open all of it.
 

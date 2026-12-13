@@ -1,4 +1,4 @@
-DE Sniper 0.16.0 - for WoW Forever (client 1.60.1)
+DE Sniper 0.16.1 - for WoW Forever (client 1.60.1)
 
 Finds auction house gear that is worth more disenchanted than it costs, and
 buys it one key press at a time, inside the margin you set.
@@ -320,10 +320,13 @@ TIMING
   and timeouts if any. If quick checks do not work on this client it says
   so. /des timing prints the details per kind of query.
 
-  Now and then the auction house ignores a query: no answer at all. A
-  material price is then asked again after 2 seconds, and the next
-  material waits 2 seconds more - asked straight away, it was usually
-  ignored too, so one miss turned into a run of them.
+  Now and then the auction house ignores a query: no answer at all. Asked
+  one at a time, about one material in five was ignored, and the one after
+  a retry usually was too, so pricing them on opening could take two
+  minutes. So all the materials go in one query of the kind quick checks
+  use, which was never ignored. A material missing from its answer is
+  still asked on its own: again after 2 seconds if ignored, and the next
+  one 2 seconds after that.
 
 SHARING THE AUCTION HOUSE
   The auction house answers one query at a time, with a limit on how fast,
@@ -425,6 +428,11 @@ MATERIAL PRICES
     down), so nothing is listed, let alone bought, on prices from an
     earlier visit. Later scans read the listings first and keep the
     materials behind them fresh. Shift-click on Scan prices them all again.
+  * All of them are asked in one query, which answers with each one's
+    lowest price - about a second for the lot. A material missing from its
+    answer is looked up on its own, and so is every material with
+    /des depth over 1, which needs each one's listings. /des timing says
+    which way they go.
   * Answers take about a tenth of a second. A lookup with no answer after
     2 seconds is asked again at once; with none after that, or an answer
     with nothing listed, it is not a fresh price. That material is asked
@@ -475,8 +483,9 @@ OTHER COMMANDS
 
 THE LOG
   DE Sniper keeps a log of what it asks the auction house and what comes
-  back: how long each answer took, timeouts, how many listings and units
-  each material has and its cheapest few (prices in copper), the pages a
+  back: how long each answer took, timeouts, each material's price (in
+  copper; for one looked up on its own, how many listings and units it has
+  and its cheapest few), the pages a
   scan reads, what the buyer gets ready and buys, and what each disenchant
   gave. For a query or purchase that got no answer (and on each purchase's
   line) it also notes what the game client did meanwhile: queued, sent,

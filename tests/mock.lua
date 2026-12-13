@@ -563,6 +563,7 @@ function Mock.reset()
 	AH.bidSilent = false  -- true: purchases get no answer at all
 	AH.bidLatency = nil   -- seconds until a purchase is answered (default: latency)
 	AH.keysSilent = false -- true: SearchForItemKeys never answers
+	AH.keysNoCommodities = false -- true: its answers leave commodities (materials) out
 	C_AuctionHouse.SearchForItemKeys = AH.SearchForItemKeys
 	AH.nextId = 5000
 	AH.ready = true
@@ -686,10 +687,20 @@ function C_AuctionHouse.SendBrowseQuery(query)
 	end)
 end
 
--- One query for a given list of item keys; answers like a browse.
+-- One query for a given list of item keys; answers like a browse, with a
+-- commodity's lowest unit price and the units listed. Logged as "matkeys"
+-- when it asks for no gear at all (the addon's materials), else "keys".
 function AH.SearchForItemKeys(keys, sorts)
 	assert(type(keys) == "table" and type(sorts) == "table", "SearchForItemKeys needs keys and sorts")
-	throttle("keys", #keys)
+	local gear = false
+	for _, k in ipairs(keys) do
+		local it = type(k) == "table" and Items[k.itemID]
+		if it and (it.classID == 2 or it.classID == 4) then gear = true end
+	end
+	throttle(gear and "keys" or "matkeys", #keys)
+	local ids = {}
+	for i, k in ipairs(keys) do ids[i] = type(k) == "table" and k.itemID end
+	AH.log[#AH.log].ids = ids -- which items it asked for
 	if AH.keysSilent then return end
 	local want = {}
 	for _, k in ipairs(keys) do
@@ -697,6 +708,22 @@ function AH.SearchForItemKeys(keys, sorts)
 		want[keystr(k)] = true
 	end
 	local groups, order = {}, {}
+	if not AH.keysNoCommodities then
+		for id, list in pairs(AH.commodities) do
+			local key = C_AuctionHouse.MakeItemKey(id)
+			-- AH.noAnswer: nothing for that item in the answer either
+			if want[keystr(key)] and not AH.noAnswer[id] then
+				local g = { itemKey = key, minPrice = math.huge, totalQuantity = 0, containsOwnerItem = false }
+				for _, c in ipairs(list) do
+					if c[2] > 0 then
+						g.minPrice = math.min(g.minPrice, c[1])
+						g.totalQuantity = g.totalQuantity + c[2]
+					end
+				end
+				if g.totalQuantity > 0 then order[#order + 1] = g end
+			end
+		end
+	end
 	for _, a in ipairs(AH.auctions) do
 		local key = C_AuctionHouse.MakeItemKey(a.itemID, a.level, a.suffix)
 		local ks = keystr(key)

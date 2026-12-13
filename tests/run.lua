@@ -63,6 +63,13 @@ local function start()
 	return ns
 end
 
+-- Materials asked one by one, as for a client that does not answer them all
+-- in one query: for the scenarios about a single lookup's tries and waits.
+local function oneByOne(ns)
+	ns.S.noMatKeys = true
+	return ns
+end
+
 local function scan(ns, seconds)
 	check(ns.StartScan(), "scan starts")
 	Mock.advance(seconds or 40)
@@ -84,11 +91,18 @@ local function logHas(ns, text)
 end
 
 -- How many times the auction house was asked for this item.
+-- How often a material was asked since log entry `from`: on its own, or in
+-- a query for all of them at once.
 local function asked(id, from)
 	local n = 0
 	for i = from or 1, #Mock.AH.log do
 		local e = Mock.AH.log[i]
 		if e.kind == "search" and e.detail == id then n = n + 1 end
+		if e.kind == "matkeys" then
+			for _, x in ipairs(e.ids or {}) do
+				if x == id then n = n + 1 end
+			end
+		end
 	end
 	return n
 end
@@ -1345,7 +1359,7 @@ end)
 
 scenario("a material refresh survives a scan starting and the auction house closing", function()
 	world()
-	local ns = start()
+	local ns = oneByOne(start())
 	Mock.auction(1001, 900)
 	scan(ns)
 	for _, m in pairs(ns.sdb.mats) do m.checked = time() - 1000 end
@@ -2246,7 +2260,7 @@ scenario("opening the auction house: every material first, then listings", funct
 	first = #Mock.AH.log + 1
 	check(ns.StartScan(), "scan starts")
 	Mock.advance(0.1)
-	eq(Mock.AH.log[first] and Mock.AH.log[first].kind, "search", "a new visit prices materials first")
+	eq(Mock.AH.log[first] and Mock.AH.log[first].kind, "matkeys", "a new visit prices materials first, all in one query")
 	-- first use ever: the same
 	world()
 	ns = Mock.load(ADDON_DIR)
@@ -2254,7 +2268,7 @@ scenario("opening the auction house: every material first, then listings", funct
 	first = #Mock.AH.log + 1
 	ns.StartScan()
 	Mock.advance(0.1)
-	eq(Mock.AH.log[first] and Mock.AH.log[first].kind, "search", "with nothing known, materials come first")
+	eq(Mock.AH.log[first] and Mock.AH.log[first].kind, "matkeys", "with nothing known, materials come first")
 end)
 
 scenario("a material lookup without an answer is not a fresh price", function()
@@ -2383,8 +2397,20 @@ scenario("the log: on by default, what the auction house answered, the newest ke
 	Mock.auction(1001, 500)
 	scan(ns)
 	check(logHas(ns, "scan: all " .. #ns.MAT_ORDER .. " materials first"), "the order of the scan")
+	local n = #ns.MAT_ORDER
+	local line = logHas(ns, "materials in one query: ")
+	local listed = 0 -- the test world lists only some of them
+	for _, id in ipairs(ns.MAT_ORDER) do if Mock.AH.commodities[id] then listed = listed + 1 end end
+	check(listed > 0 and listed < n, "some listed, some not")
+	check(line and line:find(listed .. " of " .. n .. " priced after 0.20 s; changed: ", 1, true), "all materials in one query: " .. tostring(line))
+	check(line and line:find("; asked one by one: ", 1, true), "the ones not in its answer asked one by one")
+	check(line and line:find(ns.MatName(SOUL) .. " 400 (was -)", 1, true), "each one's price, and what it was")
+	-- one asked on its own: its cheapest listings and the price taken
+	oneByOne(ns)
+	check(ns.StartMats({ SOUL }), "re-pricing Soul Dust")
+	Mock.advance(1)
 	check(logHas(ns, ns.MatName(SOUL) .. ": commodity answer after 0.20 s, 1 listings, 50 units, cheapest 400x50 -> 400"),
-		"each material answer, with its cheapest listings and the price taken")
+		"a material asked on its own: its cheapest listings and the price taken")
 	check(logHas(ns, "materials priced, reading listings"), "then the listings")
 	check(logHas(ns, "browse q2: "), "browse pages")
 	check(logHas(ns, "scan done in"), "the end of the scan")
@@ -3103,7 +3129,7 @@ end)
 
 scenario("a material lookup with no answer is asked again at once, and given up on after 2 s", function()
 	world()
-	local ns = start()
+	local ns = oneByOne(start())
 	scan(ns)
 	Mock.AH.noAnswer[SOUL] = true
 	local before = Mock.calls("search")
@@ -3122,7 +3148,7 @@ end)
 
 scenario("an answer that comes after the addon stopped waiting still prices the material", function()
 	world()
-	local ns = start()
+	local ns = oneByOne(start())
 	scan(ns)
 	Mock.AH.slow[SOUL] = 5
 	Mock.AH.commodities[SOUL] = { { 450, 50 } }
@@ -3592,9 +3618,130 @@ local function searchesFor(id, from)
 	return #at, at
 end
 
+scenario("materials are priced all in one query; what it leaves out is asked one by one", function()
+	world()
+	Mock.AH.commodities[SOUL] = { { 420, 10 }, { 400, 40 } } -- the lowest of several listings
+	Mock.auction(1001, 500)
+	local ns = start()
+	ns.db.auto = false
+	local function alone(id, from) -- searches for it on its own
+		local n = 0
+		for i = from or 1, #Mock.AH.log do
+			local x = Mock.AH.log[i]
+			if x.kind == "search" and x.detail == id then n = n + 1 end
+		end
+		return n
+	end
+	local first = #Mock.AH.log + 1
+	check(ns.StartScan(), "scan starts")
+	Mock.advance(0.1)
+	local e = Mock.AH.log[first]
+	eq(e and e.kind, "matkeys", "the visit's first query asks for the materials")
+	eq(e and e.ids and #e.ids, #ns.MAT_ORDER, "all of them at once")
+	Mock.advance(40)
+	check(not ns.S.scanning, "scan finished")
+	eq(Mock.calls("matkeys"), 1, "one query for them")
+	eq(ns.sdb.mats[SOUL].price, 400, "each at its lowest price per unit")
+	eq(ns.sdb.mats[G_ASTRAL].price, 1500, "the essence too")
+	local listed, others = 0, 0
+	for _, id in ipairs(ns.MAT_ORDER) do
+		if Mock.AH.commodities[id] then
+			listed = listed + 1
+			eq(alone(id, first), 0, "a material in its answer is not asked again: " .. id)
+		elseif alone(id, first) == 1 then
+			others = others + 1
+		end
+	end
+	eq(others, #ns.MAT_ORDER - listed, "each one not in its answer is asked on its own, once")
+	eq(ns.S.keySearchWorked, true, "the client answers that kind of query")
+	eq(ns.B.state, "ARMED", "then the listings: READY")
+
+	-- re-pricing what is due: one query too
+	for _, m in pairs(ns.sdb.mats) do m.checked, m.t = time() - 1000, time() - 1000 end
+	Mock.AH.commodities[SOUL] = { { 380, 50 } }
+	local mark = #Mock.AH.log + 1
+	Mock.advance(1.5)
+	eq(asked(SOUL, mark), 1, "Soul Dust re-priced")
+	eq(alone(SOUL, mark), 0, "in one query")
+	eq(ns.sdb.mats[SOUL].price, 380, "at its new price")
+	eq(ns.MatPass.left, 0, "the pass is done")
+	local line = logHas(ns, "materials in one query: ")
+	check(line and line:find("priced after 0.20 s", 1, true), "the log has the answer: " .. tostring(line))
+
+	-- a query on its way when a scan starts is kept, and a material moved to
+	-- the front that it does not cover is added to its pass
+	Mock.advance(5)
+	Mock.AH.latency = 1.5
+	mark = #Mock.AH.log + 1
+	check(ns.StartMats({ SOUL, G_ASTRAL }), "re-pricing two")
+	eq(ns.Q.active and ns.Q.active.kind, "matkeys", "in one query, on its way")
+	ns.PrioritizeMats({ SOUL, S_GLOW })
+	eq(ns.MatPass.left, 3, "Small Glowing Shard added to the pass")
+	ns.StartScan()
+	Mock.advance(4)
+	eq(ns.MatPass.left, 0, "the pass finished, scan or not")
+	eq(alone(SOUL, mark), 0, "Soul Dust was in the query")
+	eq(alone(S_GLOW, mark), 1, "the shard asked on its own")
+	Mock.AH.latency = 0.2
+	Mock.advance(40)
+	check(not ns.S.scanning, "the scan finished too")
+
+	-- /des timing says how materials are priced
+	Mock.printed = {}
+	ns.Slash("timing")
+	check(said("materials in one query: 1.") or said("materials in one query: 0."), "its answers timed")
+	check(said("materials: all in one query"), "and that they go in one query")
+end)
+
+scenario("a client that leaves materials out of one query, or never answers it, prices them one by one", function()
+	world()
+	Mock.AH.keysNoCommodities = true
+	local ns = start()
+	ns.db.auto = false
+	scan(ns)
+	eq(Mock.calls("matkeys"), 1, "tried once")
+	check(logHas(ns, "materials in one query: none came back - asking each on its own from now on"), "the log says why")
+	eq(ns.sdb.mats[SOUL].price, 400, "priced one by one")
+	eq(ns.UseMatKeys(), false, "not tried again this session")
+	Mock.printed = {}
+	ns.Slash("timing")
+	check(said("materials: one by one (this client did not answer them in one query)"), "/des timing says so")
+
+	-- never answered: given up on after 4 s; twice in a row, one by one from then on
+	world()
+	Mock.AH.keysSilent = true
+	ns = start()
+	ns.db.auto = false
+	check(ns.StartScan(), "scan starts")
+	Mock.advance(4.3)
+	check(logHas(ns, "timeout: matkeys " .. #ns.MAT_ORDER .. ", no answer in 4."), "no answer: given up on after 4 s")
+	check(logHas(ns, "materials in one query: timeout - asking each on its own"), "then asked one by one")
+	eq(ns.UseMatKeys(), true, "once is not enough to stop")
+	Mock.advance(40)
+	eq(ns.sdb.mats[SOUL].price, 400, "priced one by one")
+	check(not ns.S.scanning, "scan finished")
+	check(ns.StartScan(true), "a scan pricing every material again")
+	Mock.advance(4.3)
+	eq(ns.UseMatKeys(), false, "twice in a row: one by one from now on")
+	check(logHas(ns, "asking each on its own from now on"), "the log says so")
+	Mock.advance(40)
+
+	-- depth over 1 needs each material's listings: one by one
+	world()
+	ns = start()
+	ns.db.auto = false
+	ns.db.depth = 10
+	scan(ns)
+	eq(Mock.calls("matkeys"), 0, "depth 10: not in one query")
+	check(asked(SOUL) >= 1, "asked on its own")
+	Mock.printed = {}
+	ns.Slash("timing")
+	check(said("materials: one by one (depth over 1 needs their listings)"), "/des timing says why")
+end)
+
 scenario("after a material's second try, the next material lookup waits 2 s", function()
 	world()
-	local ns = start()
+	local ns = oneByOne(start())
 	scan(ns)
 	Mock.advance(5)
 	local mark = #Mock.AH.log

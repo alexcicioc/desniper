@@ -10,7 +10,7 @@
 
 local ADDON, ns = ...
 
-ns.version = "0.16.0"
+ns.version = "0.16.1"
 
 local floor, min, max, abs = math.floor, math.min, math.max, math.abs
 
@@ -1640,11 +1640,12 @@ local function FinishScan()
 	AfterPage()
 end
 
-local function StepDone(scanId)
+-- `mats`: how many materials the step priced (a material lookup: one).
+local function StepDone(scanId, mats)
 	if scanId ~= S.scanId then return end
 	S.steps = (S.steps or 1) - 1
 	if S.phase == "mats" then
-		S.matsLeft = max((S.matsLeft or 1) - 1, 0)
+		S.matsLeft = max((S.matsLeft or 1) - (mats or 1), 0)
 		if S.matsLeft == 0 then
 			ns.sdb.matsAt = time()
 			S.matsFresh = true
@@ -1738,6 +1739,110 @@ local function MatRequest(id, scanId)
 	}
 end
 
+-- Every material in one query instead: the quick check's kind
+-- (SearchForItemKeys), whose result for each item is its lowest price per
+-- unit - what depth 1 values a material at, and what Auctionator prices
+-- commodities by. On Forever about a fifth of the commodity searches, one per
+-- material, went unanswered, and the one after a retry mostly did too: the
+-- 24 at the start of a visit took 18-135 s. Browse pages and quick checks
+-- were never left unanswered (logs of December 2026). Whatever the query
+-- does not price - not in its answer, or no answer - is asked one by one as
+-- before; so is everything with depth over 1, which needs the listings.
+local MATS_WAIT = 4
+local function UseMatKeys()
+	return (ns.db.depth or 1) <= 1 and not S.noKeySearch and not S.noMatKeys
+end
+ns.UseMatKeys = UseMatKeys
+
+-- No usable answer to a batch: twice in a row and materials are asked one
+-- by one for the rest of the session.
+local function MatKeysMissed(why)
+	S.matKeyMisses = (S.matKeyMisses or 0) + 1
+	if S.matKeyMisses >= 2 then S.noMatKeys = true end
+	Debug("materials in one query: %s - asking each on its own%s", why, S.noMatKeys and " from now on" or "")
+end
+
+-- A batch's answer: prices what it found; returns the materials it did not
+-- price (in the order asked) and how many it did.
+local function OnMatKeys(ids, results)
+	local found = {}
+	for i = 1, #(results or {}) do
+		local r = results[i]
+		local id = r and r.itemKey and r.itemKey.itemID
+		if id and (r.minPrice or 0) > 0 and (r.totalQuantity or 1) > 0 then found[id] = r end
+	end
+	local rest, changed = {}, {}
+	for i = 1, #ids do
+		local id = ids[i]
+		local r = found[id]
+		if r then
+			local m = ns.sdb.mats[id]
+			local was = m and m.price
+			StoreMatPrice(id, r.minPrice)
+			if was ~= r.minPrice then
+				changed[#changed + 1] = string.format("%s %d (was %s)", ns.MatName(id), r.minPrice, tostring(was or "-"))
+			end
+		else
+			rest[#rest + 1] = id
+		end
+	end
+	local priced = #ids - #rest
+	local names = {}
+	for i = 1, #rest do names[i] = rest[i] .. " " .. ns.MatName(rest[i]) end
+	Debug("materials in one query: %d of %d priced after %.2f s; %s%s", priced, #ids, Q.lastSecs or 0,
+		(#changed > 0) and ("changed: " .. table.concat(changed, ", ")) or "no price changed",
+		(#rest > 0) and ("; asked one by one: " .. table.concat(names, ", ")) or "")
+	if priced > 0 then
+		S.keySearchWorked = true -- the client answers this kind of query
+		S.matKeyMisses = 0
+	elseif #ids >= 3 then
+		-- a client whose item key searches leave commodities out
+		S.noMatKeys = true
+		Debug("materials in one query: none came back - asking each on its own from now on")
+	end
+	return rest, priced
+end
+
+-- `onPriced(rest, priced)` once answered, `onFailed(ids)` with no usable
+-- answer: either way the materials left are the caller's to ask one by one.
+local function MatKeysRequest(ids, urgent, onPriced, onFailed)
+	local set = {}
+	for i = 1, #ids do set[ids[i]] = true end
+	return {
+		kind = "matkeys", urgent = urgent, label = #ids, set = set, timeout = MATS_WAIT, maxTries = 1,
+		send = function()
+			local keys = {}
+			for i = 1, #ids do keys[i] = C_AuctionHouse.MakeItemKey(ids[i]) end
+			C_AuctionHouse.SearchForItemKeys(keys, BrowseSorts())
+		end,
+		match = function(event)
+			return event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" or event == "AUCTION_HOUSE_BROWSE_FAILURE"
+		end,
+		onDone = function(event)
+			if event == "AUCTION_HOUSE_BROWSE_FAILURE" then
+				MatKeysMissed("browse failure")
+				onFailed(ids)
+			else
+				onPriced(OnMatKeys(ids, C_AuctionHouse.GetBrowseResults()))
+			end
+		end,
+		onFail = function(err)
+			if err ~= "timeout" then S.noMatKeys = true end -- the client could not send it
+			MatKeysMissed(tostring(err))
+			onFailed(ids)
+		end,
+	}
+end
+
+-- The visit's first scan: what its batch priced is done, the rest are asked
+-- one by one, ahead of the listings.
+local function ScanMatsRest(scanId, rest, priced)
+	if scanId ~= S.scanId then return end
+	for i = #rest, 1, -1 do Q.Push(MatRequest(rest[i], scanId), true) end
+	S.steps = S.steps + #rest
+	StepDone(scanId, priced)
+end
+
 ----------------------------------------------------------------------
 -- Keeping material prices current
 --
@@ -1824,14 +1929,26 @@ function ns.PrioritizeMats(ids)
 	end
 	local want = {}
 	for i = 1, #ids do want[ids[i]] = true end
-	local active = Q.active
-	if active and active.kind == "mat" then want[active.label] = nil end -- on its way already
+	-- whether a request asks for any of them (crossed off): a lookup for its
+	-- one, a batch for any of its own
+	local function takes(r)
+		local hit = false
+		if r.kind == "mat" then
+			hit = want[r.label] and true or false
+			want[r.label] = nil
+		elseif r.kind == "matkeys" then
+			for id in pairs(r.set) do
+				if want[id] then hit, want[id] = true, nil end
+			end
+		end
+		return hit
+	end
+	if Q.active then takes(Q.active) end -- on its way already
 	local front, rest = {}, {}
 	for i = 1, #Q.list do
 		local r = Q.list[i]
-		if r.kind == "mat" and r.urgent and want[r.label] then
+		if r.urgent and takes(r) then
 			front[#front + 1] = r
-			want[r.label] = nil
 		else
 			rest[#rest + 1] = r
 		end
@@ -1883,9 +2000,10 @@ local function MatsFinished()
 	ns.Refresh()
 end
 
-local function MatPassStep(pass)
+-- `n`: how many materials the step priced (a lookup: one).
+local function MatPassStep(pass, n)
 	if pass ~= MatPass.id or MatPass.left <= 0 then return end
-	MatPass.left = MatPass.left - 1
+	MatPass.left = MatPass.left - (n or 1)
 	if MatPass.left <= 0 then
 		MatPass.left = 0
 		MatsFinished()
@@ -1921,15 +2039,30 @@ MatRefreshRequest = function(id, pass)
 	}
 end
 
+-- A pass's batch answered (or not): what it priced is done, the rest are
+-- asked one by one, first.
+local function PassRest(pass, rest, priced)
+	if pass ~= MatPass.id then return end
+	for i = #rest, 1, -1 do Q.Push(MatRefreshRequest(rest[i], pass), true) end
+	MatPassStep(pass, priced)
+end
+
 function ns.StartMats(ids)
 	if not ns.ahOpen or MatPass.left > 0 then return false end
 	ids = ids or ns.MatsNeeded()
 	if #ids == 0 then return false end
 	MatPass.id = MatPass.id + 1
 	MatPass.left = #ids
+	local pass = MatPass.id
 	Debug("re-pricing %d materials: %s", #ids, table.concat(ids, " "))
-	for i = #ids, 1, -1 do
-		Q.Push(MatRefreshRequest(ids[i], MatPass.id), true)
+	if UseMatKeys() then
+		Q.Push(MatKeysRequest(ids, true,
+			function(rest, priced) PassRest(pass, rest, priced) end,
+			function(left) PassRest(pass, left, 0) end), true)
+	else
+		for i = #ids, 1, -1 do
+			Q.Push(MatRefreshRequest(ids[i], pass), true)
+		end
 	end
 	ns.Refresh()
 	Q.Pump()
@@ -2071,7 +2204,7 @@ function ns.StopScan()
 	if not S.scanning then return end
 	Q.ClearScan()
 	local r = Q.active
-	if r and (r.kind == "browse" or r.kind == "keys" or (r.kind == "mat" and not r.urgent)) then Q.active = nil end
+	if r and (r.kind == "browse" or r.kind == "keys" or ((r.kind == "mat" or r.kind == "matkeys") and not r.urgent)) then Q.active = nil end
 	S.scanId = S.scanId + 1 -- answers still on their way are ignored
 	S.scanning, S.seen, S.done, S.used, S.recheck, S.phase = false, nil, nil, nil, nil, nil
 	S.pending = {}
@@ -2421,12 +2554,20 @@ function ns.StartScan(forceMats, auto)
 	-- nothing is listed, let alone bought, on prices from an earlier visit.
 	-- Later scans read listings first, and the materials behind the list are
 	-- kept fresh in between (MatsTick). Shift-click Scan prices them all again.
+	-- All in one query where the client allows (UseMatKeys), else one by one.
 	if forceMats or not S.visitMats then
 		S.phase = "mats"
 		S.matsLeft = #ns.MAT_ORDER
-		for i = 1, #ns.MAT_ORDER do
-			Q.Push(MatRequest(ns.MAT_ORDER[i], scanId))
+		if UseMatKeys() then
+			Q.Push(MatKeysRequest(ns.MAT_ORDER, false,
+				function(rest, priced) ScanMatsRest(scanId, rest, priced) end,
+				function(left) ScanMatsRest(scanId, left, 0) end))
 			S.steps = S.steps + 1
+		else
+			for i = 1, #ns.MAT_ORDER do
+				Q.Push(MatRequest(ns.MAT_ORDER[i], scanId))
+				S.steps = S.steps + 1
+			end
 		end
 	else
 		S.phase = "browse"
@@ -3632,7 +3773,8 @@ function ns.Slash(msg)
 	elseif cmd == "timing" or cmd == "timings" then
 		local t = ns.timing
 		Print("How fast the auction house answers here (this session):")
-		local kinds = { browse = "browse page", keys = "quick check batch", search = "item live check", mat = "material lookup" }
+		local kinds = { browse = "browse page", keys = "quick check batch", search = "item live check", mat = "material lookup",
+			matkeys = "materials in one query" }
 		for kind, label in pairs(kinds) do
 			local k = t.kinds[kind]
 			if k then print(string.format("  %s: %.2f s on average (%d answered)", label, k.avg, k.n)) end
@@ -3646,6 +3788,9 @@ function ns.Slash(msg)
 		end
 		print("  quick checks: " .. (S.noKeySearch and "not supported by this client - full scans only"
 			or (S.keySearchWorked and "working") or "not tried yet"))
+		print("  materials: " .. (UseMatKeys() and "all in one query"
+			or (((ns.db.depth or 1) > 1) and "one by one (depth over 1 needs their listings)")
+			or "one by one (this client did not answer them in one query)"))
 		return
 	elseif cmd == "minimap" then
 		setFlag("minimap", "Minimap button")
